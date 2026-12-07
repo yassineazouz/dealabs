@@ -90,3 +90,43 @@ class DealList(BaseModel):
     source: Literal["page", "rss", "mixed"]
     note: str | None = None
     content_notice: str = CONTENT_NOTICE
+
+
+class Criteria(BaseModel):
+    """What a deal must satisfy; null means anything."""
+
+    query: str | None = None
+    group: str | None = None
+    max_price: float | None = None
+    merchant: str | None = None
+    min_temperature: float | None = None
+    exclude: str | None = None
+
+
+class Alert(BaseModel):
+    id: int
+    name: str
+    criteria: Criteria
+    created_at: datetime
+    last_checked: datetime | None = Field(
+        None, description="Last complete check for new deals; null when there was none yet."
+    )
+
+
+class AlertStatus(Alert):
+    deals: list[Deal] = Field(description="Latest deals found, as remembered; newest first.")
+
+
+class AlertList(BaseModel):
+    alerts: list[AlertStatus]
+    note: str
+    content_notice: str = CONTENT_NOTICE
+
+
+class NewAlert(BaseModel):
+    alert: Alert
+    deals: list[Deal] = Field(
+        description="Deals that match already. They will not be notified again."
+    )
+    note: str
+    content_notice: str = CONTENT_NOTICE

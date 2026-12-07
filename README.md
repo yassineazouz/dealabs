@@ -16,6 +16,7 @@ Install [uv](https://docs.astral.sh/uv/), then start `claude` in this folder and
 | `get_deal` | One deal's full details |
 | `find_deals` | Filter by words, price, merchant or temperature |
 | `search_history` | Past deals and their prices, from local memory |
+| `create_alert`, `list_alerts`, `delete_alert` | Desktop notifications for new deals |
 
 `find_deals` covers the latest and trending deals (about 60), or the first page of a group, plus
 deals seen in the last 7 days. It is not a full Dealabs search.
@@ -41,10 +42,18 @@ follow:
 uv run dealabs-mcp collect playstation smartwatch
 ```
 
+## Alerts
+
+Ask Claude for an alert, such as "tell me when a 27-inch OLED monitor drops below €280". Each
+`collect` run then looks for new matching deals and shows a desktop notification with `notify-send`
+(Linux). Each deal is announced once per alert. Run `collect` on a timer for this to be useful.
+
+An alert watches the latest and trending deals, or one group if you name it. There can be 10.
+
 ## How it works
 
 `server.py` (tools) → `service.py` (filters, RSS fallback) → `client.py` (network), `parsers.py`
-(data), `pricing.py` (real price) and `store.py` (memory).
+(data), `pricing.py` (real price), `store.py` (memory and alerts) and `notify.py` (notifications).
 
 - Deals come from the JSON in Dealabs' public pages, which is undocumented and may change. If a
   list can't be read, the server uses the RSS feed, which has fewer fields.

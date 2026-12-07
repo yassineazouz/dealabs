@@ -23,6 +23,10 @@ def service(dealabs, store):
     return DealabsService(dealabs.client, store)
 
 
+def no_alert(title, body):
+    raise AssertionError("unexpected notification")
+
+
 def ids(result):
     return [deal.id for deal in result.deals]
 
@@ -242,13 +246,13 @@ async def test_live_tools_survive_a_broken_memory(service, dealabs, store):
 
 async def test_collect(service, dealabs, store):
     dealabs.pages["/groupe/audio"] = listing(thread(20, "Casque"))
-    assert await service.collect(["audio"]) == []
+    assert await service.collect(["audio"], no_alert) == []
     assert dealabs.paths == ["/tous", "/tendance", "/groupe/audio"]
     assert store.stats().deals == 6
 
 
 async def test_collect_reports_problems_and_stops_when_refused(service, dealabs):
     dealabs.pages["/tendance"] = httpx.Response(429)
-    problems = await service.collect(["audio"])
+    problems = await service.collect(["audio"], no_alert)
     assert len(problems) == 2
     assert dealabs.paths == ["/tous", "/tendance"]
