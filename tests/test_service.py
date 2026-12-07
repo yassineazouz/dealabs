@@ -2,14 +2,14 @@ import httpx
 import pytest
 from samples import deal_page, listing, rss, rss_item, thread
 
-from dealabs_mcp.errors import Blocked, InvalidInput, NotFound, ParseError
+from dealabs_mcp.errors import Blocked, InvalidInput, NotFound, ParseError, StoreError
 from dealabs_mcp.service import DealabsService, group_slug
 
 pytestmark = pytest.mark.anyio
 
 
 @pytest.fixture
-def service(dealabs):
+def service(dealabs, store):
     dealabs.pages["/tous"] = listing(
         thread(1, "Téléviseur OLED", price=900, temperature=50),
         thread(2, "Casque audio", price=40, temperature=300, merchant={"merchantName": "Fnac"}),
@@ -20,7 +20,7 @@ def service(dealabs):
         thread(2, "Casque audio", price=40, temperature=300, merchant={"merchantName": "Fnac"}),
         thread(5, "Ford miniature", price=5, temperature=120),
     )
-    return DealabsService(dealabs.client)
+    return DealabsService(dealabs.client, store)
 
 
 def ids(result):
@@ -86,7 +86,7 @@ async def test_deal(service, dealabs):
 async def test_find(service, filters, expected):
     result = await service.find(**filters)
     assert ids(result) == expected
-    assert "Searched 5 deals" in result.note
+    assert "Searched 5 live deals" in result.note
 
 
 async def test_find_in_group_only_fetches_the_group(service, dealabs):
@@ -120,3 +120,124 @@ async def test_group_slug(group, slug):
 async def test_bad_group(group):
     with pytest.raises(InvalidInput):
         group_slug(group)
+
+
+# --- memory ---
+
+DAY = 24 * 3600
+
+
+async def test_everything_listed_is_remembered(service, dealabs, store):
+    dealabs.pages["/groupe/playstation"] = listing(thread(9, "Manette"))
+    dealabs.pages["/bons-plans/slug-8"] = deal_page(thread(8, "Page"))
+    await service.latest(1)
+    await service.trending(1)
+    await service.group("playstation", 1)
+    await service.deal("https://www.dealabs.com/bons-plans/slug-8")
+    remembered = store.search(dealabs.date.replace(year=2000))
+    assert {deal.id for deal in remembered} == {"1", "2", "3", "4", "5", "8", "9"}
+
+
+async def test_find_recalls_deals_that_left_the_lists(service, dealabs):
+    await service.latest(1)
+    dealabs.now += DAY
+    dealabs.pages["/tous"] = dealabs.pages["/tendance"] = listing(thread(6, "Casque neuf"))
+    result = await service.find(query="casque")
+    assert ids(result) == ["2", "6", "4"]  # 3 had expired
+    assert [deal.last_seen is not None for deal in result.deals] == [True, False, True]
+    assert "remembered from the last 7 days" in result.note
+    assert "get_deal" in result.note
+
+    result = await service.find(query="casque", memory_days=0)
+    assert ids(result) == ["6"]
+    assert "remember" not in result.note
+
+
+async def test_find_forgets_old_and_ended_deals(service, dealabs):
+    end = int(dealabs.date.timestamp()) + DAY
+    dealabs.pages["/tous"] = listing(
+        thread(10, "Lampe", endDate={"timestamp": end}), thread(11, "Lampe", endDate=None)
+    )
+    await service.latest(1)
+    dealabs.pages["/tous"] = listing(thread(1, "x"))
+    dealabs.now += 2 * DAY
+    assert ids(await service.find(query="lampe")) == ["11"]
+    dealabs.now += 6 * DAY
+    assert ids(await service.find(query="lampe")) == []
+
+
+async def test_live_deal_replaces_the_remembered_one(service, dealabs):
+    await service.latest(1)
+    dealabs.now += DAY
+    dealabs.pages["/tous"] = listing(thread(2, "Casque audio", isExpired=True))
+    dealabs.pages["/tendance"] = listing(thread(5, "x"))
+    assert ids(await service.find(query="audio")) == []
+
+
+async def test_find_in_group_only_recalls_that_group(service, dealabs):
+    await service.latest(1)
+    dealabs.pages["/groupe/audio"] = listing(thread(20, "Casque A"))
+    await service.group("audio", 1)
+    dealabs.now += DAY
+    dealabs.pages["/groupe/audio"] = listing(thread(21, "Casque B"))
+    assert set(ids(await service.find(query="casque", group="Audio"))) == {"20", "21"}
+
+
+async def test_deleted_deal_is_not_recalled(service, dealabs):
+    await service.latest(1)
+    with pytest.raises(NotFound):
+        await service.deal("https://www.dealabs.com/bons-plans/slug-2")
+    dealabs.now += DAY
+    dealabs.pages["/tous"] = dealabs.pages["/tendance"] = listing(thread(6, "x"))
+    assert ids(await service.find(query="casque")) == ["4"]
+
+
+async def test_history_has_expired_deals_and_price_changes(service, dealabs):
+    await service.latest(1)
+    dealabs.now += DAY
+    dealabs.pages["/tous"] = listing(thread(2, "Casque audio", price=30))
+    await service.latest(1)
+    result = await service.history(query="casque")
+    assert set(ids(result)) == {"2", "3", "4"}
+    [deal] = [deal for deal in result.deals if deal.id == "2"]
+    assert [point.price for point in deal.price_history] == [40, 30]
+    assert deal.price == 30
+    assert "3 matches" in result.note
+    assert "since 2026-12-07" in result.note
+    assert dealabs.paths == ["/tous", "/tous"]
+    assert ids(await service.history(query="casque", max_price=10)) == ["3"]
+
+
+async def test_empty_history(service):
+    result = await service.history()
+    assert result.deals == []
+    assert "empty" in result.note
+
+
+async def test_live_tools_survive_a_broken_memory(service, dealabs, store):
+    store.path.parent.mkdir()
+    store.path.write_text("this is not a database, and it is long enough to be rejected" * 20)
+    dealabs.pages["/bons-plans/slug-1"] = deal_page(thread(1, "x"))
+    assert ids(await service.latest(1)) == ["1"]
+    assert (await service.deal("https://www.dealabs.com/bons-plans/slug-1")).id == "1"
+    with pytest.raises(NotFound):
+        await service.deal("https://www.dealabs.com/bons-plans/slug-99")
+    result = await service.find(query="casque")
+    assert ids(result) == ["2", "4"]
+    assert "memory, which is unavailable" in result.note
+    with pytest.raises(StoreError):
+        await service.history()
+
+
+async def test_collect(service, dealabs, store):
+    dealabs.pages["/groupe/audio"] = listing(thread(20, "Casque"))
+    assert await service.collect(["audio"]) == []
+    assert dealabs.paths == ["/tous", "/tendance", "/groupe/audio"]
+    assert store.stats().deals == 6
+
+
+async def test_collect_reports_problems_and_stops_when_refused(service, dealabs):
+    dealabs.pages["/tendance"] = httpx.Response(429)
+    problems = await service.collect(["audio"])
+    assert len(problems) == 2
+    assert dealabs.paths == ["/tous", "/tendance"]

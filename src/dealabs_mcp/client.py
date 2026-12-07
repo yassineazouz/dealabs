@@ -8,6 +8,8 @@ import asyncio
 import re
 import time
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from datetime import datetime, timezone
 from urllib.parse import urljoin, urlsplit
 
 import httpx
@@ -27,6 +29,16 @@ USER_AGENT = "dealabs-mcp/0.1 (personal use)"
 _HOSTS = {"www.dealabs.com", "dealabs.com"}
 _LIST_PATH = re.compile(r"(?:/rss)?/(?:tous|tendance|groupe/[a-z0-9-]+)")
 _DEAL_PATH = re.compile(r"/(?:bons-plans|codes-promo)/(?:[a-z0-9-]+-)?\d+")
+
+
+def utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+@dataclass(frozen=True)
+class Page:
+    text: str
+    fetched_at: datetime
 
 
 def is_allowed(path: str) -> bool:
@@ -53,38 +65,40 @@ class DealabsClient:
         transport: httpx.AsyncBaseTransport | None = None,
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        now: Callable[[], datetime] = utc_now,
     ) -> None:
         self._http = httpx.AsyncClient(
             transport=transport, timeout=15, headers={"User-Agent": USER_AGENT}
         )
+        self.now = now
         self._clock = clock
         self._sleep = sleep
         self._lock = asyncio.Lock()
-        self._cache: dict[str, tuple[float, str]] = {}
+        self._cache: dict[str, tuple[float, Page]] = {}
         self._next_request = 0.0
         self._blocked_until = 0.0
 
     async def aclose(self) -> None:
         await self._http.aclose()
 
-    async def get(self, path: str) -> str:
+    async def get(self, path: str) -> Page:
         if not is_allowed(path):
             raise InvalidInput(f"This server does not open {path!r}.")
         async with self._lock:
             cached = self._cache.get(path)
             if cached and cached[0] > self._clock():
                 return cached[1]
-            text = await self._fetch(path)
-            if text.strip():  # Dealabs sometimes answers 200 with an empty body
-                self._remember(path, text)
-            return text
+            page = Page(await self._fetch(path), self.now())
+            if page.text.strip():  # Dealabs sometimes answers 200 with an empty body
+                self._remember(path, page)
+            return page
 
-    def _remember(self, path: str, text: str) -> None:
+    def _remember(self, path: str, page: Page) -> None:
         self._cache.pop(path, None)
         while len(self._cache) >= MAX_CACHE_ENTRIES:
             del self._cache[next(iter(self._cache))]
         ttl = LIST_TTL if _LIST_PATH.fullmatch(path) else DEAL_TTL
-        self._cache[path] = (self._clock() + ttl, text)
+        self._cache[path] = (self._clock() + ttl, page)
 
     async def _fetch(self, path: str) -> str:
         for _ in range(MAX_REDIRECTS + 1):

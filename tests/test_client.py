@@ -74,19 +74,19 @@ async def test_bad_deal_urls(url):
 @pytest.mark.parametrize(("path", "ttl"), [("/tous", LIST_TTL), ("/bons-plans/a-1", DEAL_TTL)])
 async def test_cache(dealabs, path, ttl):
     dealabs.pages[path] = "one"
-    assert await dealabs.client.get(path) == "one"
+    assert (await dealabs.client.get(path)).text == "one"
     dealabs.pages[path] = "two"
     dealabs.now += ttl - 1
-    assert await dealabs.client.get(path) == "one"
+    assert (await dealabs.client.get(path)).text == "one"
     dealabs.now += 2
-    assert await dealabs.client.get(path) == "two"
+    assert (await dealabs.client.get(path)).text == "two"
 
 
 async def test_empty_answer_is_not_cached(dealabs):
     dealabs.pages["/tous"] = ""
-    assert await dealabs.client.get("/tous") == ""
+    assert (await dealabs.client.get("/tous")).text == ""
     dealabs.pages["/tous"] = "ok"
-    assert await dealabs.client.get("/tous") == "ok"
+    assert (await dealabs.client.get("/tous")).text == "ok"
 
 
 async def test_requests_are_spaced_out(dealabs):
@@ -111,11 +111,11 @@ async def test_refusal_stops_requests_but_not_the_cache(dealabs, status):
         with pytest.raises(Blocked):
             await dealabs.client.get("/tendance")
     assert dealabs.paths == ["/tous", "/tendance"]
-    assert await dealabs.client.get("/tous") == "cached"
+    assert (await dealabs.client.get("/tous")).text == "cached"
 
     dealabs.now += BLOCK_SECONDS + 1
     dealabs.pages["/tendance"] = "ok"
-    assert await dealabs.client.get("/tendance") == "ok"
+    assert (await dealabs.client.get("/tendance")).text == "ok"
 
 
 async def test_retry_after_is_respected(dealabs):
@@ -131,7 +131,7 @@ async def test_retry_after_is_respected(dealabs):
 async def test_redirect_to_allowed_page_is_followed(dealabs):
     dealabs.pages["/groupe/ps5"] = httpx.Response(301, headers={"location": "/groupe/playstation"})
     dealabs.pages["/groupe/playstation"] = "ok"
-    assert await dealabs.client.get("/groupe/ps5") == "ok"
+    assert (await dealabs.client.get("/groupe/ps5")).text == "ok"
 
 
 @pytest.mark.parametrize(

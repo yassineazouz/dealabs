@@ -21,5 +21,9 @@ class FetchError(DealabsError):
     """The network or Dealabs failed."""
 
 
+class StoreError(DealabsError):
+    """The local memory cannot be read or written."""
+
+
 class ParseError(DealabsError):
     """A response did not have the expected structure."""

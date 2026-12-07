@@ -3,7 +3,7 @@ import pytest
 from mcp import Client
 from samples import deal_page, listing, thread
 
-from dealabs_mcp.server import create_server
+from dealabs_mcp.server import collect, create_server
 
 pytestmark = pytest.mark.anyio
 
@@ -19,6 +19,7 @@ async def test_tools_are_listed_as_read_only(dealabs):
         "get_group_deals",
         "get_deal",
         "find_deals",
+        "search_history",
     }
     assert all(tool.annotations.read_only_hint and tool.description for tool in tools)
 
@@ -63,3 +64,44 @@ async def test_errors_are_readable(dealabs, tool, arguments, message):
         result = await client.call_tool(tool, arguments)
     assert result.is_error
     assert message in result.content[0].text
+
+
+async def test_search_history(dealabs, store):
+    dealabs.pages["/tous"] = listing(thread(1, "Clavier"))
+    async with Client(create_server(dealabs.client, store)) as client:
+        await client.call_tool("get_latest_deals", {})
+        result = await client.call_tool("search_history", {"query": "clavier"})
+    [deal] = result.structured_content["deals"]
+    assert deal["url"] == URL
+    assert [point["price"] for point in deal["price_history"]] == [75]
+
+
+async def test_recalled_deals_fit_the_output_of_find_deals(dealabs, store):
+    dealabs.pages["/tous"] = dealabs.pages["/tendance"] = listing(thread(1, "Clavier"))
+    async with Client(create_server(dealabs.client, store)) as client:
+        await client.call_tool("get_latest_deals", {})
+        dealabs.now += 3600
+        dealabs.pages["/tous"] = dealabs.pages["/tendance"] = listing(thread(2, "Souris"))
+        result = await client.call_tool("find_deals", {"query": "clavier"})
+    [deal] = result.structured_content["deals"]
+    assert deal["last_seen"]
+    assert "price_history" not in deal
+
+
+async def test_collect_command(dealabs, store, capsys):
+    dealabs.pages["/tous"] = dealabs.pages["/tendance"] = listing(thread(1, "Clavier"))
+    assert await collect([], dealabs.client, store) == 0
+    assert "holds 1 deals" in capsys.readouterr().out
+
+
+async def test_collect_command_fails_loudly(dealabs, store, capsys):
+    assert await collect(["nope"], dealabs.client, store) == 1
+    assert "no group 'nope'" in capsys.readouterr().err
+
+
+async def test_collect_command_fails_when_memory_is_broken(dealabs, store, capsys):
+    dealabs.pages["/tous"] = dealabs.pages["/tendance"] = listing(thread(1, "Clavier"))
+    store.path.parent.mkdir()
+    store.path.write_text("this is not a database" * 100)
+    assert await collect([], dealabs.client, store) == 1
+    assert "unavailable" in capsys.readouterr().err
