@@ -40,6 +40,7 @@ async def test_list_tools_return_deals(dealabs, tool, arguments):
         result = await client.call_tool(tool, arguments)
     assert not result.is_error
     assert [deal["url"] for deal in result.structured_content["deals"]] == [URL]
+    assert result.structured_content["deals"][0]["pay_now"] == 75
 
 
 async def test_get_deal(dealabs):
