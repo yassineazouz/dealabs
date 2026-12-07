@@ -1,0 +1,13 @@
+{
+    "mcpServers": {
+        "apify": {
+            "type": "http",
+            "url": "https://mcp.apify.com/?tools=fetch-actor-details,lexis-solutions/dealabs-scraper"
+        },
+        "dealabs": {
+            "type": "stdio",
+            "command": "uv",
+            "args": ["run", "--quiet", "--no-dev", "dealabs-mcp"]
+        }
+    }
+}
