@@ -25,5 +25,9 @@ class StoreError(DealabsError):
     """The local memory cannot be read or written."""
 
 
+class NotifyError(DealabsError):
+    """A desktop notification could not be shown."""
+
+
 class ParseError(DealabsError):
     """A response did not have the expected structure."""

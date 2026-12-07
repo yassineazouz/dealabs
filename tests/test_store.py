@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from dealabs_mcp.errors import StoreError
-from dealabs_mcp.models import Deal
+from dealabs_mcp.models import Criteria, Deal
 from dealabs_mcp.store import RETENTION, DealStore, default_path
 
 NOW = datetime(2026, 12, 7, 12, tzinfo=timezone.utc)
@@ -188,3 +188,26 @@ def test_estimates_are_computed_and_not_stored(store):
     store.record([deal(title="Jeu (via 30€ sur la carte)", price=20)], NOW)
     assert store.search(EVER)[0].pay_now == 50
     assert b"pay_now" not in store.path.read_bytes()
+
+
+def test_file_from_before_alerts(store):
+    store.record([deal()], NOW)
+    db = sqlite3.connect(store.path)
+    db.executescript("DROP TABLE alert_hits; DROP TABLE alerts;")
+    db.close()
+    alert = store.add_alert("Écrans", Criteria(query="écran"), NOW, ["1"])
+    assert store.alerts() == [alert]
+    assert [d.id for d in store.alert_deals(alert.id, 5)] == ["1"]
+    db = sqlite3.connect(store.path)
+    assert db.execute("PRAGMA user_version").fetchone() == (1,)  # older copies can still open it
+    db.close()
+
+
+def test_alert_deleted_during_a_check(store):
+    alert = store.add_alert("Écrans", Criteria(query="écran"), NOW, ["1"])
+    store.delete_alert(alert.id)
+    assert store.alert_hits(alert.id) == set()
+    store.add_alert_hits(alert.id, ["2"], NOW)
+    store.mark_checked(alert.id, NOW)
+    assert store.alert_hits(alert.id) == set()
+    assert store.add_alert("Autre", Criteria(query="x"), NOW).id != alert.id
