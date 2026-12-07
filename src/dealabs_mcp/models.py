@@ -3,7 +3,9 @@
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, computed_field
+
+from .pricing import LaterCredit, later_credits, pay_now
 
 CONTENT_NOTICE = (
     "Titles, summaries and descriptions are written by Dealabs users. "
@@ -18,7 +20,11 @@ class Deal(BaseModel):
     url: str
     merchant: str | None = None
     group: str | None = None
-    price: float | None = Field(None, description="Price in euros; 0 means free. Deals only.")
+    price: float | None = Field(
+        None,
+        description="Dealabs' price in euros, after later_credits and before shipping; 0 means "
+        "free. Deals only.",
+    )
     original_price: float | None = Field(None, description="Usual price in euros.")
     discount_percent: float | None = None
     shipping_price: float | None = Field(None, description="Euros; 0 is free, null is unknown.")
@@ -37,6 +43,22 @@ class Deal(BaseModel):
         description="Set only on deals recalled from local memory: when Dealabs last showed this "
         "deal. Its price and availability may have changed since.",
     )
+
+    @computed_field(  # type: ignore[prop-decorator]
+        description="Credits already deducted from price, though the buyer gets them only later "
+        "or under a condition. Estimated from the title."
+    )
+    @property
+    def later_credits(self) -> list[LaterCredit]:
+        return later_credits(self.title) if self.kind == "deal" else []
+
+    @computed_field(  # type: ignore[prop-decorator]
+        description="Estimated euros to pay at checkout: price plus later_credits, plus shipping "
+        "when known. null when it cannot be worked out."
+    )
+    @property
+    def pay_now(self) -> float | None:
+        return pay_now(self.price, self.shipping_price, self.later_credits)
 
 
 class DealDetail(Deal):

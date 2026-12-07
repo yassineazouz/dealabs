@@ -182,3 +182,9 @@ def test_default_path(monkeypatch):
     assert default_path() == Path("/xdg/dealabs-mcp/deals.db")
     monkeypatch.delenv("XDG_DATA_HOME")
     assert default_path() == Path.home() / ".local/share/dealabs-mcp/deals.db"
+
+
+def test_estimates_are_computed_and_not_stored(store):
+    store.record([deal(title="Jeu (via 30€ sur la carte)", price=20)], NOW)
+    assert store.search(EVER)[0].pay_now == 50
+    assert b"pay_now" not in store.path.read_bytes()

@@ -20,6 +20,13 @@ Install [uv](https://docs.astral.sh/uv/), then start `claude` in this folder and
 `find_deals` covers the latest and trending deals (about 60), or the first page of a group, plus
 deals seen in the last 7 days. It is not a full Dealabs search.
 
+## Real price
+
+Dealabs shows prices after refunds and store credit that come later. A console at 350€ "via 50€ sur
+la carte" costs 400€ at checkout. Each deal therefore has `pay_now`, the amount due now, and
+`later_credits`, what comes back. Both are estimated from the title; `pay_now` is empty when the
+title gives no amount. `max_price` filters on `pay_now`.
+
 ## Memory
 
 Every deal the server sees is saved in a SQLite file on this machine,
@@ -37,7 +44,7 @@ uv run dealabs-mcp collect playstation smartwatch
 ## How it works
 
 `server.py` (tools) → `service.py` (filters, RSS fallback) → `client.py` (network), `parsers.py`
-(data) and `store.py` (memory).
+(data), `pricing.py` (real price) and `store.py` (memory).
 
 - Deals come from the JSON in Dealabs' public pages, which is undocumented and may change. If a
   list can't be read, the server uses the RSS feed, which has fewer fields.
