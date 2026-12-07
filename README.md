@@ -15,14 +15,29 @@ Install [uv](https://docs.astral.sh/uv/), then start `claude` in this folder and
 | `get_group_deals` | Deals in a group, such as `high-tech` or `playstation` |
 | `get_deal` | One deal's full details |
 | `find_deals` | Filter by words, price, merchant or temperature |
+| `search_history` | Past deals and their prices, from local memory |
 
-`find_deals` covers the latest and trending deals (about 60), or the first page of a group. It is
-not a full Dealabs search.
+`find_deals` covers the latest and trending deals (about 60), or the first page of a group, plus
+deals seen in the last 7 days. It is not a full Dealabs search.
+
+## Memory
+
+Every deal the server sees is saved in a SQLite file on this machine,
+`~/.local/share/dealabs-mcp/deals.db` (set `DEALABS_MCP_DB` to move it). It holds titles, prices,
+merchants and links, not descriptions or usernames, and forgets deals not seen for a year. Delete
+the file to start over.
+
+The memory only grows when Dealabs is read. To feed it, run this now and then, with any groups you
+follow:
+
+```bash
+uv run dealabs-mcp collect playstation smartwatch
+```
 
 ## How it works
 
-`server.py` (tools) → `service.py` (filters, RSS fallback) → `client.py` (network) and
-`parsers.py` (data).
+`server.py` (tools) → `service.py` (filters, RSS fallback) → `client.py` (network), `parsers.py`
+(data) and `store.py` (memory).
 
 - Deals come from the JSON in Dealabs' public pages, which is undocumented and may change. If a
   list can't be read, the server uses the RSS feed, which has fewer fields.
