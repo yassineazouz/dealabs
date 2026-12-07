@@ -1,4 +1,4 @@
-"""Local memory: every deal the server has seen, in a SQLite file on this machine.
+"""Local memory: every deal the server has seen, and the user's alerts, in a SQLite file.
 
 Several processes may share the file, so each operation opens its own connection. Descriptions are
 not kept, only what is needed to find a deal again and follow its price.
@@ -16,13 +16,14 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from .errors import StoreError
-from .models import Deal, PastDeal, PricePoint
-from .text import fold
+from .errors import InvalidInput, NotFound, StoreError
+from .models import Alert, Criteria, Deal, PastDeal, PricePoint
+from .text import fold, words
 
 SCHEMA_VERSION = 1
 RETENTION = timedelta(days=365)
 BUSY_SECONDS = 5
+MAX_ALERTS = 10  # each may cost a request per check
 
 _STORED_FIELDS = set(Deal.model_fields) - {"summary", "last_seen"}
 _SCHEMA = """
@@ -45,7 +46,21 @@ CREATE TABLE IF NOT EXISTS deal_groups (
     slug TEXT NOT NULL,
     PRIMARY KEY (deal_id, slug)
 ) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS alerts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    criteria TEXT NOT NULL,      -- the Criteria as JSON
+    created_at INTEGER NOT NULL,
+    last_checked INTEGER
+);
+CREATE TABLE IF NOT EXISTS alert_hits ( -- deals the user already knows about
+    alert_id INTEGER NOT NULL REFERENCES alerts (id) ON DELETE CASCADE,
+    deal_id TEXT NOT NULL,
+    found_at INTEGER NOT NULL,
+    PRIMARY KEY (alert_id, deal_id)
+) WITHOUT ROWID;
 """
+_TABLES = {"deals", "prices", "deal_groups", "alerts", "alert_hits"}
 
 
 @dataclass(frozen=True)
@@ -90,7 +105,9 @@ class DealStore:
             raise StoreError(
                 f"The deal memory at {self.path} needs a newer version of this server."
             )
-        if version < SCHEMA_VERSION:
+        # Tables added since do not change the version: older copies of the server ignore them.
+        tables = {name for (name,) in db.execute("SELECT name FROM sqlite_master")}
+        if version < SCHEMA_VERSION or not _TABLES <= tables:
             # Several processes may get here at once. Not in WAL mode: switching to it does not
             # wait for the others, so some would fail.
             db.executescript(
@@ -157,25 +174,14 @@ class DealStore:
         """Deals seen since a date whose text contains every word of the query."""
         sql = "SELECT data, first_seen, last_seen FROM deals WHERE last_seen >= ?"
         parameters: list[Any] = [int(since.timestamp())]
-        for word in fold(query).split():
+        for word in words(query):
             sql += " AND instr(search, ?) > 0"
             parameters.append(word)
         if group:
             sql += " AND id IN (SELECT deal_id FROM deal_groups WHERE slug = ?)"
             parameters.append(group)
         with self._transaction() as db:
-            rows = db.execute(sql, parameters).fetchall()
-        deals = []
-        for data, first_seen, last_seen in rows:
-            try:
-                deals.append(
-                    PastDeal(
-                        **json.loads(data), first_seen=_time(first_seen), last_seen=_time(last_seen)
-                    )
-                )
-            except (ValueError, TypeError, ValidationError):
-                continue  # one bad row must not hide the others
-        return deals
+            return _past_deals(db.execute(sql, parameters))
 
     def prices(self, deal_id: str) -> list[PricePoint]:
         with self._transaction() as db:
@@ -188,3 +194,95 @@ class DealStore:
         with self._transaction() as db:
             count, since = db.execute("SELECT count(*), min(first_seen) FROM deals").fetchone()
         return Stats(count, _time(since) if count else None)
+
+    # --- alerts ---
+
+    def add_alert(
+        self, name: str, criteria: Criteria, created_at: datetime, known: Iterable[str] = ()
+    ) -> Alert:
+        """Save an alert. Deals whose IDs are known do not count as new for it."""
+        now = int(created_at.timestamp())
+        with self._transaction() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if db.execute("SELECT count(*) FROM alerts").fetchone()[0] >= MAX_ALERTS:
+                raise InvalidInput(f"There are already {MAX_ALERTS} alerts: delete one first.")
+            alert_id = db.execute(
+                "INSERT INTO alerts (name, criteria, created_at) VALUES (?, ?, ?)",
+                (name, criteria.model_dump_json(exclude_none=True), now),
+            ).lastrowid
+            db.executemany(
+                "INSERT OR IGNORE INTO alert_hits VALUES (?, ?, ?)",
+                [(alert_id, deal_id, now) for deal_id in known],
+            )
+        return Alert(id=alert_id, name=name, criteria=criteria, created_at=_time(now))
+
+    def alerts(self) -> list[Alert]:
+        with self._transaction() as db:
+            rows = db.execute(
+                "SELECT id, name, criteria, created_at, last_checked FROM alerts ORDER BY id"
+            ).fetchall()
+        try:
+            return [
+                Alert(
+                    id=alert_id,
+                    name=name,
+                    criteria=Criteria.model_validate_json(criteria),
+                    created_at=_time(created_at),
+                    last_checked=None if last_checked is None else _time(last_checked),
+                )
+                for alert_id, name, criteria, created_at, last_checked in rows
+            ]
+        except ValidationError as error:
+            raise StoreError(f"An alert in {self.path} cannot be read.") from error
+
+    def delete_alert(self, alert_id: int) -> None:
+        with self._transaction() as db:
+            if not db.execute("DELETE FROM alerts WHERE id = ?", (alert_id,)).rowcount:
+                raise NotFound(f"There is no alert {alert_id}.")
+
+    def alert_hits(self, alert_id: int) -> set[str]:
+        """IDs of the deals already found for an alert."""
+        with self._transaction() as db:
+            rows = db.execute("SELECT deal_id FROM alert_hits WHERE alert_id = ?", (alert_id,))
+            return {deal_id for (deal_id,) in rows}
+
+    def alert_deals(self, alert_id: int, limit: int) -> list[PastDeal]:
+        """The latest deals found for an alert."""
+        with self._transaction() as db:
+            return _past_deals(
+                db.execute(
+                    "SELECT data, first_seen, last_seen FROM deals "
+                    "JOIN alert_hits ON deal_id = deals.id WHERE alert_id = ? "
+                    "ORDER BY found_at DESC, first_seen DESC LIMIT ?",
+                    (alert_id, limit),
+                )
+            )
+
+    def add_alert_hits(self, alert_id: int, deal_ids: Iterable[str], found_at: datetime) -> None:
+        now = int(found_at.timestamp())
+        with self._transaction() as db:
+            db.executemany(  # nothing if the alert was deleted meanwhile
+                "INSERT OR IGNORE INTO alert_hits SELECT id, ?, ? FROM alerts WHERE id = ?",
+                [(deal_id, now, alert_id) for deal_id in deal_ids],
+            )
+
+    def mark_checked(self, alert_id: int, checked_at: datetime) -> None:
+        with self._transaction() as db:
+            db.execute(
+                "UPDATE alerts SET last_checked = ? WHERE id = ?",
+                (int(checked_at.timestamp()), alert_id),
+            )
+
+
+def _past_deals(rows: Iterable[tuple[str, int, int]]) -> list[PastDeal]:
+    deals = []
+    for data, first_seen, last_seen in rows:
+        try:
+            deals.append(
+                PastDeal(
+                    **json.loads(data), first_seen=_time(first_seen), last_seen=_time(last_seen)
+                )
+            )
+        except (ValueError, TypeError, ValidationError):
+            continue  # one bad row must not hide the others
+    return deals
