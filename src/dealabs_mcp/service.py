@@ -208,8 +208,10 @@ def _matches(
     merchant: str | None,
     min_temperature: float | None,
 ) -> bool:
-    if max_price is not None and (deal.price is None or deal.price > max_price):
-        return False
+    if max_price is not None:
+        cost = deal.pay_now if deal.pay_now is not None else deal.price
+        if cost is None or cost > max_price:
+            return False
     if min_temperature is not None and (
         deal.temperature is None or deal.temperature < min_temperature
     ):

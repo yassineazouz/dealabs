@@ -122,6 +122,17 @@ async def test_bad_group(group):
         group_slug(group)
 
 
+async def test_max_price_is_what_must_be_paid_now(service, dealabs):
+    dealabs.pages["/groupe/jeux"] = listing(
+        thread(1, "Jeu A (via 30€ sur la carte)", price=20),
+        thread(2, "Jeu B", price=30, shipping={"isFree": False, "price": 5}),
+        thread(3, "Jeu C (via avantage carte)", price=40),
+        thread(4, "Jeu D", price=40),
+    )
+    result = await service.find(group="jeux", max_price=40)
+    assert set(ids(result)) == {"2", "3", "4"}
+
+
 # --- memory ---
 
 DAY = 24 * 3600
