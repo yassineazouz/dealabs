@@ -32,11 +32,34 @@ class Deal(BaseModel):
         False, description="True when Dealabs reveals the code only on its own page."
     )
     summary: str | None = None
+    last_seen: datetime | None = Field(
+        None,
+        description="Set only on deals recalled from local memory: when Dealabs last showed this "
+        "deal. Its price and availability may have changed since.",
+    )
 
 
 class DealDetail(Deal):
     description: str | None = None
     groups: list[str] = []
+    content_notice: str = CONTENT_NOTICE
+
+
+class PricePoint(BaseModel):
+    seen_at: datetime
+    price: float
+
+
+class PastDeal(Deal):
+    first_seen: datetime
+    price_history: list[PricePoint] = Field(
+        [], description="Prices this deal has shown, oldest first; one entry per change."
+    )
+
+
+class History(BaseModel):
+    deals: list[PastDeal]
+    note: str
     content_notice: str = CONTENT_NOTICE
 
 
