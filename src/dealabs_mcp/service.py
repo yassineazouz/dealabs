@@ -41,7 +41,8 @@ logger = logging.getLogger(__name__)
 
 def group_slug(group: str) -> str:
     """Turn 'High-Tech' or a /groupe/ URL into the slug Dealabs uses."""
-    name = fold(group.strip()).rstrip("/").rsplit("/groupe/", 1)[-1]
+    name = re.split(r"[?#]", fold(group.strip()), maxsplit=1)[0]
+    name = name.rstrip("/").rsplit("/groupe/", 1)[-1]
     slug = re.sub(r"[^a-z0-9]+", "-", name).strip("-")
     if not slug or len(slug) > 80:
         raise InvalidInput("Expected a Dealabs group such as 'high-tech' or 'playstation'.")

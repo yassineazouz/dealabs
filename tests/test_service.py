@@ -113,6 +113,8 @@ async def test_find_with_mixed_sources(service, dealabs):
         ("High-Tech", "high-tech"),
         ("Épicerie & Courses", "epicerie-courses"),
         ("https://www.dealabs.com/groupe/tv-4k/", "tv-4k"),
+        ("https://www.dealabs.com/groupe/playstation?sortBy=new", "playstation"),
+        ("https://www.dealabs.com/groupe/jeux-video/#top", "jeux-video"),
         ("../graphql", "graphql"),
     ],
 )
