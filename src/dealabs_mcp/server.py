@@ -19,7 +19,7 @@ from pydantic import Field
 
 from .client import DealabsClient
 from .errors import DealabsError
-from .models import AlertList, DealDetail, DealList, History, NewAlert, PriceCheck
+from .models import AlertList, DealDetail, DealList, History, NewAlert, PriceCheck, PriceDropList
 from .notify import send
 from .service import DealabsService
 from .store import DealStore, default_path
@@ -53,7 +53,13 @@ Exclude = Annotated[
     str | None,
     Field(description="Words that must not appear, e.g. accessories: 'coque housse'."),
 ]
-CriterionName = Literal["query", "group", "max_price", "merchant", "min_temperature", "exclude"]
+DealKind = Annotated[
+    Literal["deal", "voucher"] | None,
+    Field(description="Only 'deal' (products) or 'voucher' (promo codes)."),
+]
+CriterionName = Literal[
+    "query", "group", "max_price", "merchant", "min_temperature", "exclude", "kind"
+]
 
 
 @contextmanager
@@ -148,6 +154,7 @@ def create_server(client: DealabsClient | None = None, store: DealStore | None =
         ] = 7,
         limit: Limit = 10,
         exclude: Exclude = None,
+        kind: DealKind = None,
     ) -> DealList:
         """Filter current deals, hottest first; expired deals are left out.
 
@@ -157,7 +164,15 @@ def create_server(client: DealabsClient | None = None, store: DealStore | None =
         """
         with readable_errors():
             return await service.find(
-                query, group, max_price, merchant, min_temperature, memory_days, limit, exclude
+                query,
+                group,
+                max_price,
+                merchant,
+                min_temperature,
+                memory_days,
+                limit,
+                exclude,
+                kind,
             )
 
     @server.tool(annotations=READ_ONLY)
@@ -174,6 +189,7 @@ def create_server(client: DealabsClient | None = None, store: DealStore | None =
         merchant: Annotated[str | None, Field(description="Part of the merchant's name.")] = None,
         days: Annotated[int, Field(ge=1, le=365, description="How far back to look.")] = 90,
         limit: Limit = 10,
+        kind: DealKind = None,
     ) -> History:
         """Search the deals this server has already seen, expired ones included, newest first.
 
@@ -181,7 +197,7 @@ def create_server(client: DealabsClient | None = None, store: DealStore | None =
         and is incomplete: the note says how far back it goes.
         """
         with readable_errors():
-            return await service.history(query, group, max_price, merchant, days, limit)
+            return await service.history(query, group, max_price, merchant, days, limit, kind)
 
     @server.tool(annotations=LOCAL_READ_ONLY)
     async def price_check(
@@ -210,6 +226,26 @@ def create_server(client: DealabsClient | None = None, store: DealStore | None =
         """
         with readable_errors():
             return await service.price_check(query, price, group, merchant, exclude, days)
+
+    @server.tool(annotations=LOCAL_READ_ONLY)
+    async def get_price_drops(
+        query: Annotated[
+            str | None,
+            Field(description="Words that must all appear in the title, merchant or group."),
+        ] = None,
+        group: Annotated[
+            str | None, Field(description="Only deals seen in this group's list.")
+        ] = None,
+        merchant: Annotated[str | None, Field(description="Part of the merchant's name.")] = None,
+        days: Annotated[int, Field(ge=1, le=365, description="How far back to look.")] = 14,
+        limit: Limit = 10,
+    ) -> PriceDropList:
+        """List active deals in local memory whose price dropped since they were first seen.
+
+        Reads local memory only, newest drops first; expired deals are left out.
+        """
+        with readable_errors():
+            return await service.price_drops(query, group, merchant, days, limit)
 
     @server.tool(annotations=CREATE)
     async def create_alert(
@@ -244,6 +280,7 @@ def create_server(client: DealabsClient | None = None, store: DealStore | None =
             Field(description="Lowest temperature. New deals start cold, so this delays alerts."),
         ] = None,
         exclude: Exclude = None,
+        kind: DealKind = None,
     ) -> NewAlert:
         """Show a desktop notification when a new deal matches. Needs a query, group or merchant.
 
@@ -252,7 +289,7 @@ def create_server(client: DealabsClient | None = None, store: DealStore | None =
         """
         with readable_errors():
             return await service.create_alert(
-                name, query, group, max_price, merchant, min_temperature, exclude
+                name, query, group, max_price, merchant, min_temperature, exclude, kind
             )
 
     @server.tool(annotations=UPDATE)
@@ -274,6 +311,7 @@ def create_server(client: DealabsClient | None = None, store: DealStore | None =
             list[CriterionName] | None,
             Field(description="Criteria to remove, e.g. ['max_price'] to accept any price."),
         ] = None,
+        kind: DealKind = None,
     ) -> NewAlert:
         """Change, pause or resume an alert. What is not given stays as it is.
 
@@ -292,6 +330,7 @@ def create_server(client: DealabsClient | None = None, store: DealStore | None =
                 exclude,
                 paused,
                 clear or (),
+                kind,
             )
 
     @server.tool(annotations=LOCAL_READ_ONLY)
