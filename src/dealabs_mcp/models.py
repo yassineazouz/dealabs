@@ -97,6 +97,24 @@ class History(BaseModel):
     content_notice: str = CONTENT_NOTICE
 
 
+class PriceCheck(BaseModel):
+    query: str
+    price: float | None = Field(None, description="Target checkout price in euros, if given.")
+    sample_size: int = Field(description="Past deals with a known pay_now matching the query.")
+    min_price: float | None = Field(None, description="Lowest remembered pay_now, in euros.")
+    median_price: float | None = Field(None, description="Median remembered pay_now, in euros.")
+    max_price: float | None = Field(None, description="Highest remembered pay_now, in euros.")
+    cheaper_count: int | None = Field(
+        None, description="When price is given, how many past deals had a lower pay_now."
+    )
+    lowest: PastDeal | None = Field(None, description="The cheapest matching deal remembered.")
+    recent: list[PastDeal] = Field(
+        [], description="Up to 5 most recent matching deals with a known pay_now."
+    )
+    note: str
+    content_notice: str = CONTENT_NOTICE
+
+
 class DealList(BaseModel):
     deals: list[Deal]
     source: Literal["page", "rss", "mixed"]

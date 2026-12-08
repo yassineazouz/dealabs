@@ -257,6 +257,49 @@ async def test_empty_history(service):
     assert "empty" in result.note
 
 
+async def test_price_check_uses_pay_now_and_excludes_accessories(service, dealabs):
+    dealabs.pages["/tous"] = listing(
+        thread(1, "Console PS5 (via 50€ sur la carte)", price=350),  # pay_now = 400
+        thread(2, "Console PS5 Slim", price=450),  # pay_now = 450
+        thread(3, "Console PS5 Standard", price=500),  # pay_now = 500
+        thread(4, "Coque PS5", price=15),  # excluded
+        thread(5, "Console PS5 (via ODR)", price=300),  # unknown pay_now -> ignored
+        thread(6, "Code promo PS5", type="Voucher", price=10),  # voucher -> ignored
+    )
+    await service.latest(1)
+
+    summary = await service.price_check("ps5", exclude="coque")
+    assert (summary.sample_size, summary.min_price, summary.median_price, summary.max_price) == (
+        3,
+        400,
+        450,
+        500,
+    )
+    assert summary.cheaper_count is None
+    assert summary.lowest.id == "1"
+    assert "400.0€–500.0€" in summary.note
+
+    below = await service.price_check("ps5", price=420, exclude="coque")
+    assert below.cheaper_count == 1
+    assert "below the median" in below.note
+
+    above = await service.price_check("ps5", price=480, exclude="coque")
+    assert above.cheaper_count == 2
+    assert "above the median" in above.note
+
+    matched = await service.price_check("ps5", price=400, exclude="coque")
+    assert matched.cheaper_count == 0
+    assert "matches the lowest" in matched.note
+
+
+async def test_price_check_empty_and_bad_query(service):
+    empty = await service.price_check("inexistant", price=50)
+    assert (empty.sample_size, empty.min_price, empty.lowest) == (0, None, None)
+    assert "No past deals" in empty.note
+    with pytest.raises(InvalidInput):
+        await service.price_check(" , ")
+
+
 async def test_live_tools_survive_a_broken_memory(service, dealabs, store):
     store.path.parent.mkdir()
     store.path.write_text("this is not a database, and it is long enough to be rejected" * 20)

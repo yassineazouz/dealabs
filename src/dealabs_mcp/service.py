@@ -5,6 +5,7 @@ import logging
 import re
 from collections.abc import Callable, Iterable
 from datetime import datetime, timedelta
+from statistics import median
 
 from .client import DealabsClient, Page, deal_path
 from .errors import (
@@ -27,6 +28,7 @@ from .models import (
     History,
     NewAlert,
     PastDeal,
+    PriceCheck,
 )
 from .notify import alert_message
 from .parsers import parse_deal_page, parse_listing, parse_rss
@@ -214,6 +216,76 @@ class DealabsService:
         for deal in deals:
             deal.price_history = await asyncio.to_thread(self._store.prices, deal.id)
         return History(deals=deals, note=f"{len(found)} matches. {await self.memory_status()}")
+
+    async def price_check(
+        self,
+        query: str,
+        price: float | None = None,
+        group: str | None = None,
+        merchant: str | None = None,
+        exclude: str | None = None,
+        days: int = 180,
+    ) -> PriceCheck:
+        clean_query = " ".join(words(query))
+        if not clean_query:
+            raise InvalidInput("Expected at least one word to compare prices for.")
+        criteria = Criteria(query=clean_query, merchant=merchant, exclude=exclude)
+        found = [
+            deal
+            for deal in await self._recall(clean_query, group, days)
+            if deal.kind == "deal" and deal.pay_now is not None and _matches(deal, criteria)
+        ]
+        status = await self.memory_status()
+        if not found:
+            return PriceCheck(
+                query=clean_query,
+                price=price,
+                sample_size=0,
+                note=f"No past deals with a known checkout price in the last {days} days. {status}",
+            )
+        costs = [deal.pay_now for deal in found if deal.pay_now is not None]
+        low, med, high = round(min(costs), 2), round(median(costs), 2), round(max(costs), 2)
+        lowest = min(
+            found, key=lambda d: (d.pay_now, -(d.published_at or d.first_seen).timestamp())
+        )
+        recent = sorted(found, key=lambda d: d.published_at or d.first_seen, reverse=True)[:5]
+        cheaper = sum(1 for cost in costs if cost < price) if price is not None else None
+        if price is None:
+            summary = (
+                f"{len(found)} past deals in the last {days} days: {low}€–{high}€ (median {med}€)."
+            )
+        elif price < low:
+            summary = (
+                f"{price}€ beats the lowest remembered price "
+                f"({low}€, median {med}€ across {len(found)} deals)."
+            )
+        elif price == low:
+            summary = (
+                f"{price}€ matches the lowest remembered price "
+                f"({low}€, median {med}€ across {len(found)} deals)."
+            )
+        elif price <= med:
+            summary = (
+                f"{price}€ is below the median ({med}€; "
+                f"{cheaper} of {len(found)} deals were cheaper, lowest {low}€)."
+            )
+        else:
+            summary = (
+                f"{price}€ is above the median ({med}€; "
+                f"{cheaper} of {len(found)} deals were cheaper, lowest {low}€)."
+            )
+        return PriceCheck(
+            query=clean_query,
+            price=price,
+            sample_size=len(found),
+            min_price=low,
+            median_price=med,
+            max_price=high,
+            cheaper_count=cheaper,
+            lowest=lowest,
+            recent=recent,
+            note=f"{summary} {status}",
+        )
 
     async def _recall(self, query: str | None, group: str | None, days: int) -> list[PastDeal]:
         since = self._client.now() - timedelta(days=days)

@@ -23,6 +23,7 @@ async def test_tools_say_what_they_change(dealabs):
         "get_deal",
         "find_deals",
         "search_history",
+        "price_check",
         "create_alert",
         "update_alert",
         "list_alerts",
@@ -88,6 +89,27 @@ async def test_search_history(dealabs, store):
     [deal] = result.structured_content["deals"]
     assert deal["url"] == URL
     assert [point["price"] for point in deal["price_history"]] == [75]
+
+
+async def test_price_check_tool(dealabs, store):
+    dealabs.pages["/tous"] = listing(
+        thread(1, "Clavier mécanique", price=60),
+        thread(2, "Clavier mécanique Pro", price=90),
+    )
+    async with Client(create_server(dealabs.client, store)) as client:
+        await client.call_tool("get_latest_deals", {})
+        result = await client.call_tool("price_check", {"query": "clavier", "price": 55})
+    assert not result.is_error
+    data = result.structured_content
+    assert (data["sample_size"], data["min_price"], data["median_price"], data["max_price"]) == (
+        2,
+        60,
+        75,
+        90,
+    )
+    assert data["cheaper_count"] == 0
+    assert data["lowest"]["id"] == "1"
+    assert "beats the lowest" in data["note"]
 
 
 async def test_recalled_deals_fit_the_output_of_find_deals(dealabs, store):
