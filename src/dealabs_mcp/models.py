@@ -131,6 +131,7 @@ class Criteria(BaseModel):
     merchant: str | None = None
     min_temperature: float | None = None
     exclude: str | None = None
+    kind: Literal["deal", "voucher"] | None = None
 
 
 class Alert(BaseModel):

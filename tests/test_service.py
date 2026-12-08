@@ -292,6 +292,17 @@ async def test_price_check_uses_pay_now_and_excludes_accessories(service, dealab
     assert "matches the lowest" in matched.note
 
 
+async def test_find_and_history_can_filter_by_kind(service, dealabs):
+    dealabs.pages["/tous"] = listing(
+        thread(1, "Fnac TV", merchant={"merchantName": "Fnac"}),
+        thread(2, "10€ dès 50€ Fnac", type="Voucher", merchant={"merchantName": "Fnac"}),
+    )
+    dealabs.pages["/tendance"] = listing(thread(99, "Autre"))
+    assert ids(await service.find(merchant="fnac", kind="voucher")) == ["2"]
+    assert ids(await service.find(merchant="fnac", kind="deal")) == ["1"]
+    assert ids(await service.history(merchant="fnac", kind="voucher")) == ["2"]
+
+
 async def test_price_check_empty_and_bad_query(service):
     empty = await service.price_check("inexistant", price=50)
     assert (empty.sample_size, empty.min_price, empty.lowest) == (0, None, None)

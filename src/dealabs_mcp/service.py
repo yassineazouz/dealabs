@@ -6,6 +6,7 @@ import re
 from collections.abc import Callable, Iterable
 from datetime import datetime, timedelta
 from statistics import median
+from typing import Literal
 
 from .client import DealabsClient, Page, deal_path
 from .errors import (
@@ -149,6 +150,7 @@ class DealabsService:
         memory_days: int = 7,
         limit: int = 10,
         exclude: str | None = None,
+        kind: Literal["deal", "voucher"] | None = None,
     ) -> DealList:
         criteria = Criteria(
             query=query,
@@ -156,6 +158,7 @@ class DealabsService:
             merchant=merchant,
             min_temperature=min_temperature,
             exclude=exclude,
+            kind=kind,
         )
         if group:
             lists = [await self._group(group)]
@@ -206,8 +209,9 @@ class DealabsService:
         merchant: str | None = None,
         days: int = 90,
         limit: int = 10,
+        kind: Literal["deal", "voucher"] | None = None,
     ) -> History:
-        criteria = Criteria(query=query, max_price=max_price, merchant=merchant)
+        criteria = Criteria(query=query, max_price=max_price, merchant=merchant, kind=kind)
         found = [
             deal for deal in await self._recall(query, group, days) if _matches(deal, criteria)
         ]
@@ -357,11 +361,14 @@ class DealabsService:
         merchant: str | None = None,
         min_temperature: float | None = None,
         exclude: str | None = None,
+        kind: Literal["deal", "voucher"] | None = None,
     ) -> NewAlert:
         name = name.strip()
         if not name:
             raise InvalidInput("The alert needs a name.")
-        criteria = _alert_criteria(query, group, max_price, merchant, min_temperature, exclude)
+        criteria = _alert_criteria(
+            query, group, max_price, merchant, min_temperature, exclude, kind
+        )
         found = await self._current_matches(criteria)
         alert = await asyncio.to_thread(
             self._store.add_alert,
@@ -385,6 +392,7 @@ class DealabsService:
         exclude: str | None = None,
         paused: bool | None = None,
         clear: Iterable[str] = (),
+        kind: Literal["deal", "voucher"] | None = None,
     ) -> NewAlert:
         """Change what is given, remove the criteria named in clear, keep the rest."""
         current = await asyncio.to_thread(self._store.alert, alert_id)
@@ -397,6 +405,7 @@ class DealabsService:
                 "merchant": merchant,
                 "min_temperature": min_temperature,
                 "exclude": exclude,
+                "kind": kind,
             }.items()
             if value is not None
         }
@@ -508,6 +517,7 @@ def _alert_criteria(
     merchant: str | None = None,
     min_temperature: float | None = None,
     exclude: str | None = None,
+    kind: Literal["deal", "voucher"] | None = None,
 ) -> Criteria:
     criteria = Criteria(
         query=" ".join(words(query)) or None,
@@ -516,6 +526,7 @@ def _alert_criteria(
         merchant=(merchant or "").strip() or None,
         min_temperature=min_temperature,
         exclude=" ".join(words(exclude)) or None,
+        kind=kind,
     )
     if not (criteria.query or criteria.group or criteria.merchant):
         raise InvalidInput("An alert needs a query, a group or a merchant.")
@@ -524,6 +535,8 @@ def _alert_criteria(
 
 def _matches(deal: Deal, criteria: Criteria) -> bool:
     """Whether a deal satisfies the criteria, apart from its group."""
+    if criteria.kind and deal.kind != criteria.kind:
+        return False
     if criteria.max_price is not None:
         # Without pay_now, the price leaves out credits of unknown amount: it would be too low.
         if deal.pay_now is None or deal.pay_now > criteria.max_price:

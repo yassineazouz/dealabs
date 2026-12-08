@@ -381,3 +381,17 @@ async def test_pausing_sends_no_request(service, dealabs):
     dealabs.requests.clear()
     await service.update_alert(alert.id, paused=True, query="écran oled")
     assert dealabs.paths == []
+
+
+async def test_alert_can_filter_by_kind(service, dealabs, desktop, collect):
+    alert = (await service.create_alert("Codes Fnac", merchant="fnac", kind="voucher")).alert
+    publish(
+        dealabs,
+        thread(1, "TV Fnac", merchant={"merchantName": "Fnac"}),
+        thread(2, "10€ dès 50€", type="Voucher", merchant={"merchantName": "Fnac"}),
+    )
+    assert await collect() == []
+    [(_, body)] = desktop.take()
+    assert "10€ dès 50€" in body and "TV Fnac" not in body
+    changed = await service.update_alert(alert.id, clear=["kind"])
+    assert changed.alert.criteria.kind is None
