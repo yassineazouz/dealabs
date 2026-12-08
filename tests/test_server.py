@@ -6,7 +6,7 @@ from mcp import Client
 from samples import deal_page, listing, thread
 
 from dealabs_mcp.models import Criteria
-from dealabs_mcp.server import collect, create_server, parse_interval
+from dealabs_mcp.server import build_parser, collect, create_server, parse_interval
 
 pytestmark = pytest.mark.anyio
 
@@ -258,3 +258,52 @@ async def test_collect_every_keeps_going_after_errors(dealabs, store, capsys):
     captured = capsys.readouterr()
     assert "HTTP 500" in captured.err
     assert "holds 1 deals" in captured.out
+
+
+def test_cli_transport_options(monkeypatch):
+    monkeypatch.delenv("DEALABS_MCP_TRANSPORT", raising=False)
+    monkeypatch.delenv("DEALABS_MCP_HOST", raising=False)
+    monkeypatch.delenv("DEALABS_MCP_PORT", raising=False)
+    args = build_parser().parse_args([])
+    assert (args.transport, args.host, args.port, args.path) == ("stdio", "127.0.0.1", 8000, "/mcp")
+
+    args = build_parser().parse_args(
+        ["--transport", "streamable-http", "--host", "0.0.0.0", "--port", "9000", "--path", "/api"]
+    )
+    assert (args.transport, args.host, args.port, args.path) == (
+        "streamable-http",
+        "0.0.0.0",
+        9000,
+        "/api",
+    )
+
+    monkeypatch.setenv("DEALABS_MCP_TRANSPORT", "streamable-http")
+    monkeypatch.setenv("DEALABS_MCP_HOST", "0.0.0.0")
+    monkeypatch.setenv("DEALABS_MCP_PORT", "8080")
+    args = build_parser().parse_args([])
+    assert (args.transport, args.host, args.port) == ("streamable-http", "0.0.0.0", 8080)
+
+
+def test_streamable_http_serves_mcp(dealabs, store):
+    from starlette.testclient import TestClient
+
+    app = create_server(dealabs.client, store).streamable_http_app(
+        streamable_http_path="/mcp", host="0.0.0.0"
+    )
+    with TestClient(app) as client:
+        response = client.post(
+            "/mcp",
+            headers={"Accept": "application/json, text/event-stream"},
+            json={
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2024-11-05",
+                    "capabilities": {},
+                    "clientInfo": {"name": "test", "version": "0.1"},
+                },
+            },
+        )
+    assert response.status_code == 200
+    assert "dealabs" in response.text

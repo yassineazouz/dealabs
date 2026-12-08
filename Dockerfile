@@ -27,5 +27,6 @@ ENV PATH="/app/.venv/bin:$PATH" \
 
 USER dealabs
 VOLUME ["/data"]
+EXPOSE 8000
 
 ENTRYPOINT ["dealabs-mcp"]
