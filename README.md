@@ -10,7 +10,7 @@ Decodes **true checkout prices** (`pay_now` vs rebates/store credits), indexes e
 [![Docker](https://github.com/yassineazouz/dealabs/actions/workflows/docker.yml/badge.svg)](https://github.com/yassineazouz/dealabs/actions/workflows/docker.yml)
 [![Docker Hub](https://img.shields.io/docker/v/mihou9/dealabs-mcp?label=Docker%20Hub&logo=docker&sort=semver)](https://hub.docker.com/r/mihou9/dealabs-mcp)
 ![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)
-![MCP](https://img.shields.io/badge/MCP-stdio-000000)
+![MCP](https://img.shields.io/badge/MCP-stdio%20%7C%20Streamable%20HTTP-000000)
 
 </div>
 
@@ -31,7 +31,7 @@ Dealabs lists only ~60 deals at a time and displays prices *after* deferred reba
 
 ```mermaid
 flowchart LR
-    Client["MCP Client (Claude / IDE)"] -->|stdio| Server["server.py (12 Tools & CLI)"]
+    Client["MCP Client (Claude / IDE)"] -->|"stdio / Streamable HTTP"| Server["server.py (12 Tools & CLI)"]
     Server --> Service["service.py (Filters, Alerts, Fallbacks)"]
     Service --> Net["client.py + parsers.py (Page JSON / RSS)"]
     Service --> Price["pricing.py (pay_now & later_credits)"]
@@ -47,10 +47,14 @@ flowchart LR
 ### 1. Docker Hub *(zero install)*
 
 ```bash
-# Run MCP server over stdio
+# Run as Streamable HTTP server on http://localhost:8000/mcp
+docker run -d --name dealabs-mcp -p 8000:8000 -v dealabs-data:/data \
+  mihou9/dealabs-mcp:latest --transport streamable-http --host 0.0.0.0
+
+# Or run over stdio directly
 docker run -i --rm -v dealabs-data:/data mihou9/dealabs-mcp:latest
 
-# Run background collector + mobile alerts (ntfy.sh or Discord webhook)
+# Background collector + mobile alerts (ntfy.sh or Discord webhook)
 docker run -d --name dealabs-collector --restart unless-stopped \
   -e DEALABS_MCP_NOTIFY_URL=https://ntfy.sh/your-topic \
   -v dealabs-data:/data mihou9/dealabs-mcp:latest collect --every 15m playstation high-tech
@@ -59,8 +63,14 @@ docker run -d --name dealabs-collector --restart unless-stopped \
 ### 2. Local CLI with [uv](https://docs.astral.sh/uv/)
 
 ```bash
-uv run dealabs-mcp                                    # Start MCP server (or approve .mcp.json in Claude)
+uv run dealabs-mcp                                    # stdio MCP server (default)
+uv run dealabs-mcp --transport streamable-http        # Streamable HTTP on http://127.0.0.1:8000/mcp
 uv run dealabs-mcp collect --every 15m playstation    # Feed local memory & check alerts
+```
+
+**Connect with Claude Code CLI:**
+```bash
+claude mcp add --transport http dealabs http://localhost:8000/mcp
 ```
 
 <details>
@@ -102,6 +112,8 @@ uv run dealabs-mcp collect --every 15m playstation    # Feed local memory & chec
 |---|---|---|
 | `DEALABS_MCP_DB` | `~/.local/share/dealabs-mcp/deals.db` (`/data/deals.db` in Docker) | Path to the SQLite memory & alerts database |
 | `DEALABS_MCP_NOTIFY_URL` | *(unset → local desktop)* | [ntfy.sh](https://ntfy.sh) topic URL or Discord webhook URL |
+| `DEALABS_MCP_TRANSPORT` | `stdio` | Transport: `stdio` or `streamable-http` |
+| `DEALABS_MCP_HOST` / `DEALABS_MCP_PORT` | `127.0.0.1` / `8000` | Bind host and port for `streamable-http` |
 
 ---
 

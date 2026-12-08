@@ -6,6 +6,7 @@ and checks the alerts.
 
 import argparse
 import asyncio
+import os
 import re
 import sys
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
@@ -397,8 +398,30 @@ async def collect(
         await client.aclose()
 
 
-def main() -> None:
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="dealabs-mcp", description=__doc__.splitlines()[0])
+    parser.add_argument(
+        "--transport",
+        choices=("stdio", "streamable-http"),
+        default=os.environ.get("DEALABS_MCP_TRANSPORT", "stdio"),
+        help="MCP transport to serve (default: stdio)",
+    )
+    parser.add_argument(
+        "--host",
+        default=os.environ.get("DEALABS_MCP_HOST", "127.0.0.1"),
+        help="host to bind for streamable-http (default: 127.0.0.1)",
+    )
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=int(os.environ.get("DEALABS_MCP_PORT", "8000")),
+        help="port to bind for streamable-http (default: 8000)",
+    )
+    parser.add_argument(
+        "--path",
+        default="/mcp",
+        help="endpoint path for streamable-http (default: /mcp)",
+    )
     commands = parser.add_subparsers(dest="command")
     collector = commands.add_parser(
         "collect", help="read current deals into the local memory and check alerts"
@@ -410,13 +433,25 @@ def main() -> None:
         metavar="INTERVAL",
         help="keep running on a timer, e.g. 15m or 1h (at least 5m)",
     )
-    arguments = parser.parse_args()
+    return parser
+
+
+def main() -> None:
+    arguments = build_parser().parse_args()
     if arguments.command == "collect":
         try:
             sys.exit(asyncio.run(collect(arguments.groups, every=arguments.every)))
         except KeyboardInterrupt:
             sys.exit(0)
-    create_server().run()
+    if arguments.transport == "streamable-http":
+        create_server().run(
+            "streamable-http",
+            host=arguments.host,
+            port=arguments.port,
+            streamable_http_path=arguments.path,
+        )
+        return
+    create_server().run("stdio")
 
 
 if __name__ == "__main__":
