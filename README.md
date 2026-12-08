@@ -47,9 +47,13 @@ uv run dealabs-mcp collect playstation smartwatch
 ## Alerts
 
 Ask Claude for an alert, such as "tell me when a 27-inch OLED monitor drops below €280". Each
-`collect` run then looks for new matching deals and shows a desktop notification with `notify-send`
-(Linux). Each deal is announced once per alert. Leave `collect` running on a timer in your desktop
-session for this to be useful:
+`collect` run then looks for new matching deals and sends a notification:
+
+- **Desktop** by default: `notify-send` on Linux, `osascript` on macOS, toast on Windows.
+- **Phone / webhook**: set `DEALABS_MCP_NOTIFY_URL` to an [ntfy.sh](https://ntfy.sh) topic
+  (`https://ntfy.sh/your-topic`) or a Discord webhook URL. This also works inside Docker.
+
+Each deal is announced once per alert. Leave `collect` running on a timer for this to be useful:
 
 ```bash
 uv run dealabs-mcp collect --every 15m playstation smartwatch
@@ -93,10 +97,9 @@ Or run the collector on a timer in the background:
 
 ```bash
 docker run -d --name dealabs-collector --restart unless-stopped \
-  -v dealabs-data:/data dealabs-mcp collect --every 15m playstation smartwatch
+  -e DEALABS_MCP_NOTIFY_URL=https://ntfy.sh/your-topic \
+  -v dealabs-data:/data mihou9/dealabs-mcp:latest collect --every 15m playstation smartwatch
 ```
-
-Desktop notifications (`notify-send`) are not available inside a container.
 
 ## Develop
 
