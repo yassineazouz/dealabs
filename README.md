@@ -75,6 +75,29 @@ not announce the deals that match it already, nor those that appeared while it w
 
 Dealabs' terms forbid redistributing its content without permission: ask before publishing this.
 
+## Docker
+
+Build the image:
+
+```bash
+docker build -t dealabs-mcp .
+```
+
+Run the MCP server over stdio (with a named volume for local memory):
+
+```bash
+docker run -i --rm -v dealabs-data:/data dealabs-mcp
+```
+
+Or run the collector on a timer in the background:
+
+```bash
+docker run -d --name dealabs-collector --restart unless-stopped \
+  -v dealabs-data:/data dealabs-mcp collect --every 15m playstation smartwatch
+```
+
+Desktop notifications (`notify-send`) are not available inside a container.
+
 ## Develop
 
 ```bash
