@@ -3,7 +3,7 @@
 import asyncio
 import logging
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from datetime import datetime, timedelta
 
 from .client import DealabsClient, Page, deal_path
@@ -214,7 +214,9 @@ class DealabsService:
         wrong.
         """
         started = self._client.now()
-        alerts = await asyncio.to_thread(self._store.alerts)
+        alerts = [
+            alert for alert in await asyncio.to_thread(self._store.alerts) if not alert.paused
+        ]
         problems = []
         lists_read = True
         for path in LISTS:
@@ -263,28 +265,82 @@ class DealabsService:
         name = name.strip()
         if not name:
             raise InvalidInput("The alert needs a name.")
-        criteria = Criteria(
-            query=" ".join(words(query)) or None,
-            group=group_slug(group) if group and group.strip() else None,
-            max_price=max_price,
-            merchant=(merchant or "").strip() or None,
-            min_temperature=min_temperature,
-            exclude=" ".join(words(exclude)) or None,
-        )
-        if not (criteria.query or criteria.group or criteria.merchant):
-            raise InvalidInput("An alert needs a query, a group or a merchant.")
-        if criteria.group:  # so that the first check does not announce what is already there
-            await self._alert_group(criteria.group, criteria.min_temperature is not None)
-        found = await self.find(**criteria.model_dump(), limit=10_000)
+        criteria = _alert_criteria(query, group, max_price, merchant, min_temperature, exclude)
+        found = await self._current_matches(criteria)
         alert = await asyncio.to_thread(
             self._store.add_alert,
             name,
             criteria,
             self._client.now(),
-            [deal.id for deal in found.deals],
+            [deal.id for deal in found],
         )
-        note = f"{len(found.deals)} current matches. {ALERT_NOTE}"
-        return NewAlert(alert=alert, deals=found.deals[:ALERT_DEALS], note=note)
+        note = f"{len(found)} current matches. {ALERT_NOTE}"
+        return NewAlert(alert=alert, deals=found[:ALERT_DEALS], note=note)
+
+    async def update_alert(
+        self,
+        alert_id: int,
+        name: str | None = None,
+        query: str | None = None,
+        group: str | None = None,
+        max_price: float | None = None,
+        merchant: str | None = None,
+        min_temperature: float | None = None,
+        exclude: str | None = None,
+        paused: bool | None = None,
+        clear: Iterable[str] = (),
+    ) -> NewAlert:
+        """Change what is given, remove the criteria named in clear, keep the rest."""
+        current = await asyncio.to_thread(self._store.alert, alert_id)
+        changes = {
+            key: value
+            for key, value in {
+                "query": query,
+                "group": group,
+                "max_price": max_price,
+                "merchant": merchant,
+                "min_temperature": min_temperature,
+                "exclude": exclude,
+            }.items()
+            if value is not None
+        }
+        clear = set(clear)
+        if unknown := clear - set(Criteria.model_fields):
+            raise InvalidInput(f"Alerts have no criterion {sorted(unknown)[0]!r}.")
+        if both := clear & changes.keys():
+            raise InvalidInput(f"{sorted(both)[0]!r} cannot be both changed and cleared.")
+        fields = {**current.criteria.model_dump(), **dict.fromkeys(clear), **changes}
+        criteria = _alert_criteria(**fields)
+        name = current.name if name is None else name.strip()
+        if not name:
+            raise InvalidInput("The alert needs a name.")
+        paused = current.paused if paused is None else paused
+
+        # Like a new alert, a changed or resumed one does not announce what is already there.
+        resumed = current.paused and not paused
+        found: list[Deal] = []
+        if not paused and (resumed or criteria != current.criteria):
+            found = await self._current_matches(criteria)
+        alert = await asyncio.to_thread(
+            self._store.update_alert,
+            alert_id,
+            name,
+            criteria,
+            paused,
+            self._client.now(),
+            [deal.id for deal in found],
+            resumed,
+        )
+        if paused:
+            note = "Paused: `dealabs-mcp collect` skips this alert until it is resumed."
+        else:
+            note = f"{len(found)} current matches. {ALERT_NOTE}"
+        return NewAlert(alert=alert, deals=found[:ALERT_DEALS], note=note)
+
+    async def _current_matches(self, criteria: Criteria) -> list[Deal]:
+        if criteria.group:  # so that the first check does not announce what is already there
+            await self._alert_group(criteria.group, criteria.min_temperature is not None)
+        return (await self.find(**criteria.model_dump(), limit=10_000)).deals
 
     async def alerts(self) -> AlertList:
         alerts = [
@@ -347,6 +403,27 @@ class DealabsService:
 
 def _limited(result: DealList, limit: int) -> DealList:
     return result.model_copy(update={"deals": result.deals[:limit]})
+
+
+def _alert_criteria(
+    query: str | None = None,
+    group: str | None = None,
+    max_price: float | None = None,
+    merchant: str | None = None,
+    min_temperature: float | None = None,
+    exclude: str | None = None,
+) -> Criteria:
+    criteria = Criteria(
+        query=" ".join(words(query)) or None,
+        group=group_slug(group) if group and group.strip() else None,
+        max_price=max_price,
+        merchant=(merchant or "").strip() or None,
+        min_temperature=min_temperature,
+        exclude=" ".join(words(exclude)) or None,
+    )
+    if not (criteria.query or criteria.group or criteria.merchant):
+        raise InvalidInput("An alert needs a query, a group or a merchant.")
+    return criteria
 
 
 def _matches(deal: Deal, criteria: Criteria) -> bool:

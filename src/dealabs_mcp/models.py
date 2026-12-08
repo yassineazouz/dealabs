@@ -122,6 +122,7 @@ class Alert(BaseModel):
     last_checked: datetime | None = Field(
         None, description="Last complete check for new deals; null when there was none yet."
     )
+    paused: bool = Field(False, description="Paused alerts are not checked.")
 
 
 class AlertStatus(Alert):

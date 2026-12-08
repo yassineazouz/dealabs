@@ -22,12 +22,14 @@ async def test_tools_say_what_they_change(dealabs):
         "find_deals",
         "search_history",
         "create_alert",
+        "update_alert",
         "list_alerts",
         "delete_alert",
     }
     assert all(tool.description for tool in tools)
     assert {tool.name for tool in tools if not tool.annotations.read_only_hint} == {
         "create_alert",
+        "update_alert",
         "delete_alert",
     }
     assert [tool.name for tool in tools if tool.annotations.destructive_hint] == ["delete_alert"]
@@ -129,6 +131,13 @@ async def test_alert_tools(dealabs, store):
         listed = (await client.call_tool("list_alerts", {})).structured_content
         assert [alert["name"] for alert in listed["alerts"]] == ["Claviers"]
         assert [deal["id"] for deal in listed["alerts"][0]["deals"]] == ["1"]
+
+        paused = await client.call_tool(
+            "update_alert", {"alert_id": alert_id, "paused": True, "clear": ["exclude"]}
+        )
+        assert paused.structured_content["alert"]["paused"] is True
+        wrong = await client.call_tool("update_alert", {"alert_id": alert_id, "clear": ["x"]})
+        assert wrong.is_error
 
         deleted = await client.call_tool("delete_alert", {"alert_id": alert_id})
         assert deleted.structured_content["alerts"] == []

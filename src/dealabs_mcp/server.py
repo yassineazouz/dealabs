@@ -9,7 +9,7 @@ import asyncio
 import sys
 from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager, contextmanager
-from typing import Annotated
+from typing import Annotated, Literal
 
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
@@ -35,6 +35,9 @@ To tell the user about future deals with desktop notifications, use create_alert
 READ_ONLY = ToolAnnotations(read_only_hint=True, open_world_hint=True)
 LOCAL_READ_ONLY = ToolAnnotations(read_only_hint=True, open_world_hint=False)
 CREATE = ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=True)
+UPDATE = ToolAnnotations(
+    read_only_hint=False, destructive_hint=False, idempotent_hint=True, open_world_hint=True
+)
 DELETE = ToolAnnotations(
     read_only_hint=False, destructive_hint=True, idempotent_hint=True, open_world_hint=False
 )
@@ -48,6 +51,7 @@ Exclude = Annotated[
     str | None,
     Field(description="Words that must not appear, e.g. accessories: 'coque housse'."),
 ]
+CriterionName = Literal["query", "group", "max_price", "merchant", "min_temperature", "exclude"]
 
 
 @contextmanager
@@ -206,11 +210,50 @@ def create_server(client: DealabsClient | None = None, store: DealStore | None =
         """Show a desktop notification when a new deal matches. Needs a query, group or merchant.
 
         Returns the deals that match already: use them to check that the alert is neither too
-        broad nor too narrow. To change an alert, delete it and create another.
+        broad nor too narrow. To change an alert, use update_alert.
         """
         with readable_errors():
             return await service.create_alert(
                 name, query, group, max_price, merchant, min_temperature, exclude
+            )
+
+    @server.tool(annotations=UPDATE)
+    async def update_alert(
+        alert_id: Annotated[int, Field(description="The alert's id, from list_alerts.")],
+        name: Annotated[str | None, Field(min_length=1, max_length=60)] = None,
+        query: Annotated[str | None, Field(description="New words that must all appear.")] = None,
+        group: Annotated[str | None, Field(description="Watch only this group instead.")] = None,
+        max_price: Annotated[
+            float | None, Field(ge=0, description="Highest amount to pay now, in euros.")
+        ] = None,
+        merchant: Annotated[str | None, Field(description="Part of the merchant's name.")] = None,
+        min_temperature: Annotated[float | None, Field(description="Lowest temperature.")] = None,
+        exclude: Exclude = None,
+        paused: Annotated[
+            bool | None, Field(description="true to stop notifications for now, false to resume.")
+        ] = None,
+        clear: Annotated[
+            list[CriterionName] | None,
+            Field(description="Criteria to remove, e.g. ['max_price'] to accept any price."),
+        ] = None,
+    ) -> NewAlert:
+        """Change, pause or resume an alert. What is not given stays as it is.
+
+        Deals that match the changed alert now are returned and will not be notified. Deals that
+        appeared while an alert was paused are not notified when it resumes.
+        """
+        with readable_errors():
+            return await service.update_alert(
+                alert_id,
+                name,
+                query,
+                group,
+                max_price,
+                merchant,
+                min_temperature,
+                exclude,
+                paused,
+                clear or (),
             )
 
     @server.tool(annotations=LOCAL_READ_ONLY)

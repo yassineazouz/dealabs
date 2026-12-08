@@ -17,6 +17,7 @@ Install [uv](https://docs.astral.sh/uv/), then start `claude` in this folder and
 | `find_deals` | Filter by words, price, merchant or temperature |
 | `search_history` | Past deals and their prices, from local memory |
 | `create_alert`, `list_alerts`, `delete_alert` | Desktop notifications for new deals |
+| `update_alert` | Change, pause or resume an alert |
 
 `find_deals` covers the latest and trending deals (about 60), or the first page of a group, plus
 deals seen in the last 7 days. It is not a full Dealabs search.
@@ -49,6 +50,9 @@ Ask Claude for an alert, such as "tell me when a 27-inch OLED monitor drops belo
 (Linux). Each deal is announced once per alert. Run `collect` on a timer for this to be useful.
 
 An alert watches the latest and trending deals, or one group if you name it. There can be 10.
+
+Ask Claude to change an alert, or to pause it while you are away. A changed or resumed alert does
+not announce the deals that match it already, nor those that appeared while it was paused.
 
 ## How it works
 
