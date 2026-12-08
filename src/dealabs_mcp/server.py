@@ -19,7 +19,7 @@ from pydantic import Field
 
 from .client import DealabsClient
 from .errors import DealabsError
-from .models import AlertList, DealDetail, DealList, History, NewAlert, PriceCheck
+from .models import AlertList, DealDetail, DealList, History, NewAlert, PriceCheck, PriceDropList
 from .notify import send
 from .service import DealabsService
 from .store import DealStore, default_path
@@ -226,6 +226,26 @@ def create_server(client: DealabsClient | None = None, store: DealStore | None =
         """
         with readable_errors():
             return await service.price_check(query, price, group, merchant, exclude, days)
+
+    @server.tool(annotations=LOCAL_READ_ONLY)
+    async def get_price_drops(
+        query: Annotated[
+            str | None,
+            Field(description="Words that must all appear in the title, merchant or group."),
+        ] = None,
+        group: Annotated[
+            str | None, Field(description="Only deals seen in this group's list.")
+        ] = None,
+        merchant: Annotated[str | None, Field(description="Part of the merchant's name.")] = None,
+        days: Annotated[int, Field(ge=1, le=365, description="How far back to look.")] = 14,
+        limit: Limit = 10,
+    ) -> PriceDropList:
+        """List active deals in local memory whose price dropped since they were first seen.
+
+        Reads local memory only, newest drops first; expired deals are left out.
+        """
+        with readable_errors():
+            return await service.price_drops(query, group, merchant, days, limit)
 
     @server.tool(annotations=CREATE)
     async def create_alert(

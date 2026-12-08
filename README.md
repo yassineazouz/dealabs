@@ -17,6 +17,7 @@ Install [uv](https://docs.astral.sh/uv/), then start `claude` in this folder and
 | `find_deals` | Filter by words, price, merchant or temperature |
 | `search_history` | Past deals and their prices, from local memory |
 | `price_check` | Compare a price against past deals (min, median, max) |
+| `get_price_drops` | Active deals in memory whose price dropped |
 | `create_alert`, `list_alerts`, `delete_alert` | Desktop notifications for new deals |
 | `update_alert` | Change, pause or resume an alert |
 

@@ -30,6 +30,8 @@ from .models import (
     NewAlert,
     PastDeal,
     PriceCheck,
+    PriceDrop,
+    PriceDropList,
 )
 from .notify import alert_message
 from .parsers import parse_deal_page, parse_listing, parse_rss
@@ -289,6 +291,48 @@ class DealabsService:
             lowest=lowest,
             recent=recent,
             note=f"{summary} {status}",
+        )
+
+    async def price_drops(
+        self,
+        query: str | None = None,
+        group: str | None = None,
+        merchant: str | None = None,
+        days: int = 14,
+        limit: int = 10,
+    ) -> PriceDropList:
+        since = self._client.now() - timedelta(days=days)
+        slug = group_slug(group) if group else None
+        criteria = Criteria(query=query, merchant=merchant)
+        changed = await asyncio.to_thread(self._store.price_changed, since, query or "", slug)
+        drops: list[PriceDrop] = []
+        for deal in changed:
+            if deal.expired or not self._may_be_active(deal) or not _matches(deal, criteria):
+                continue
+            if len(deal.price_history) < 2:
+                continue
+            initial, latest = deal.price_history[0], deal.price_history[-1]
+            if latest.price >= initial.price:
+                continue
+            drop_euros = round(initial.price - latest.price, 2)
+            drop_percent = (
+                round((drop_euros / initial.price) * 100, 1) if initial.price > 0 else None
+            )
+            drops.append(
+                PriceDrop(
+                    deal=deal,
+                    previous_price=initial.price,
+                    current_price=latest.price,
+                    drop_euros=drop_euros,
+                    drop_percent=drop_percent,
+                    dropped_at=latest.seen_at,
+                )
+            )
+        drops.sort(key=lambda d: d.dropped_at, reverse=True)
+        status = await self.memory_status()
+        return PriceDropList(
+            drops=drops[:limit],
+            note=f"{len(drops)} active price drops in the last {days} days. {status}",
         )
 
     async def _recall(self, query: str | None, group: str | None, days: int) -> list[PastDeal]:

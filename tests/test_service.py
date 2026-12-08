@@ -303,6 +303,32 @@ async def test_find_and_history_can_filter_by_kind(service, dealabs):
     assert ids(await service.history(merchant="fnac", kind="voucher")) == ["2"]
 
 
+async def test_price_drops_ignores_increases_and_expired(service, dealabs):
+    dealabs.pages["/tous"] = listing(
+        thread(1, "TV OLED", price=1000),
+        thread(2, "Casque", price=50),
+        thread(3, "Souris expirée", price=40),
+    )
+    await service.latest(1)
+    dealabs.now += DAY
+    dealabs.pages["/tous"] = listing(
+        thread(1, "TV OLED", price=800),  # dropped 20%
+        thread(2, "Casque", price=60),  # went up
+        thread(3, "Souris expirée", price=20, isExpired=True),  # expired
+    )
+    await service.latest(1)
+    result = await service.price_drops()
+    assert [d.deal.id for d in result.drops] == ["1"]
+    [drop] = result.drops
+    assert (drop.previous_price, drop.current_price, drop.drop_euros, drop.drop_percent) == (
+        1000,
+        800,
+        200,
+        20.0,
+    )
+    assert "1 active price drops" in result.note
+
+
 async def test_price_check_empty_and_bad_query(service):
     empty = await service.price_check("inexistant", price=50)
     assert (empty.sample_size, empty.min_price, empty.lowest) == (0, None, None)
