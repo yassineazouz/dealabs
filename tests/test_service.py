@@ -225,6 +225,14 @@ async def test_history_has_expired_deals_and_price_changes(service, dealabs):
     assert ids(await service.history(query="casque", max_price=10)) == ["3"]
 
 
+async def test_history_sorts_rss_dates_without_time_zone(service, dealabs):
+    item = rss_item("TV", "https://www.dealabs.com/bons-plans/slug-7").replace("+0100", "-0000")
+    dealabs.pages.update({"/tous": "", "/rss/tous": rss(item)})
+    await service.latest(1)
+    await service.trending(1)
+    assert set(ids(await service.history())) == {"2", "5", "7"}
+
+
 async def test_empty_history(service):
     result = await service.history()
     assert result.deals == []

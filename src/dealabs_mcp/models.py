@@ -1,9 +1,9 @@
 """Data returned by the tools."""
 
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Literal
 
-from pydantic import BaseModel, Field, computed_field
+from pydantic import BaseModel, Field, computed_field, field_validator
 
 from .pricing import LaterCredit, later_credits, pay_now
 
@@ -43,6 +43,17 @@ class Deal(BaseModel):
         description="Set only on deals recalled from local memory: when Dealabs last showed this "
         "deal. Its price and availability may have changed since.",
     )
+
+    @field_validator("published_at", "expires_at", "last_seen")
+    @classmethod
+    def _aware(cls, value: datetime | None) -> datetime | None:
+        """Read dates without a time zone, such as RSS dates in -0000, as UTC.
+
+        Dates with and without one cannot be compared, so sorting would fail.
+        """
+        if value is not None and value.tzinfo is None:
+            return value.replace(tzinfo=timezone.utc)
+        return value
 
     @computed_field(  # type: ignore[prop-decorator]
         description="Credits already deducted from price, though the buyer gets them only later "
