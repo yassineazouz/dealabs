@@ -1,10 +1,12 @@
+import argparse
+
 import httpx
 import pytest
 from mcp import Client
 from samples import deal_page, listing, thread
 
 from dealabs_mcp.models import Criteria
-from dealabs_mcp.server import collect, create_server
+from dealabs_mcp.server import collect, create_server, parse_interval
 
 pytestmark = pytest.mark.anyio
 
@@ -154,3 +156,59 @@ async def test_collect_command_notifies(dealabs, store):
     shown = []
     assert await collect([], dealabs.client, store, lambda *message: shown.append(message)) == 0
     assert [title for title, _ in shown] == ["Dealabs : Souris"]
+
+
+@pytest.mark.parametrize(
+    ("text", "seconds"), [("5m", 300), ("15m", 900), ("1h", 3600), ("2H", 7200)]
+)
+def test_parse_interval(text, seconds):
+    assert parse_interval(text) == seconds
+
+
+@pytest.mark.parametrize("text", ["", "4m", "0h", "15", "10s", "1h30m"])
+def test_bad_interval(text):
+    with pytest.raises(argparse.ArgumentTypeError):
+        parse_interval(text)
+
+
+async def test_collect_every_repeats_until_stopped(dealabs, store, capsys):
+    dealabs.pages["/tous"] = dealabs.pages["/tendance"] = listing(thread(1, "Souris"))
+    store.add_alert("Claviers", Criteria(query="clavier"), dealabs.date)
+    shown = []
+    waits = []
+
+    async def sleep(seconds):
+        waits.append(seconds)
+        if len(waits) == 1:
+            dealabs.now += seconds
+            dealabs.pages["/tous"] = listing(thread(1, "Souris"), thread(2, "Clavier"))
+            return
+        raise KeyboardInterrupt
+
+    code = await collect(
+        [], dealabs.client, store, lambda *msg: shown.append(msg), every=900, sleep=sleep
+    )
+    assert code == 0
+    assert waits == [900, 900]
+    assert [title for title, _ in shown] == ["Dealabs : Claviers"]
+    assert capsys.readouterr().out.count("holds") == 2
+
+
+async def test_collect_every_keeps_going_after_errors(dealabs, store, capsys):
+    dealabs.pages["/tous"] = httpx.Response(500)
+    dealabs.pages["/tendance"] = listing(thread(1, "Souris"))
+    runs = 0
+
+    async def sleep(seconds):
+        nonlocal runs
+        runs += 1
+        if runs == 1:
+            dealabs.now += seconds
+            dealabs.pages["/tous"] = listing(thread(1, "Souris"))
+            return
+        raise KeyboardInterrupt
+
+    assert await collect([], dealabs.client, store, every=900, sleep=sleep) == 0
+    captured = capsys.readouterr()
+    assert "HTTP 500" in captured.err
+    assert "holds 1 deals" in captured.out

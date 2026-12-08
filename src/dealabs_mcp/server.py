@@ -6,8 +6,9 @@ and checks the alerts.
 
 import argparse
 import asyncio
+import re
 import sys
-from collections.abc import AsyncIterator, Callable, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from typing import Annotated, Literal
 
@@ -273,25 +274,51 @@ def create_server(client: DealabsClient | None = None, store: DealStore | None =
     return server
 
 
+MIN_COLLECT_INTERVAL = 5 * 60
+
+
+def parse_interval(text: str) -> float:
+    """Parse an interval such as '15m' or '1h' into seconds (at least 5 minutes)."""
+    match = re.fullmatch(r"(\d+)\s*([mh])", text.strip().lower())
+    if not match:
+        raise argparse.ArgumentTypeError("Expected an interval such as '15m' or '1h'.")
+    seconds = int(match[1]) * (60 if match[2] == "m" else 3600)
+    if seconds < MIN_COLLECT_INTERVAL:
+        raise argparse.ArgumentTypeError("Interval must be at least 5m.")
+    return float(seconds)
+
+
 async def collect(
     groups: list[str],
     client: DealabsClient | None = None,
     store: DealStore | None = None,
     notify: Callable[[str, str], None] = send,
+    every: float | None = None,
+    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
 ) -> int:
-    """Read Dealabs' main lists into memory and check the alerts. Returns the exit code."""
+    """Read Dealabs' main lists into memory and check the alerts. Returns the exit code.
+
+    When every is set (in seconds), repeat until interrupted.
+    """
     client = client or DealabsClient()
     service = DealabsService(client, store or DealStore(default_path()))
     try:
-        problems = await service.collect(groups, notify)
-        print(await service.memory_status())
-    except DealabsError as error:
-        problems = [str(error)]
+        while True:
+            try:
+                problems = await service.collect(groups, notify)
+                print(await service.memory_status(), flush=True)
+            except DealabsError as error:
+                problems = [str(error)]
+            for problem in problems:
+                print(problem, file=sys.stderr, flush=True)
+            if every is None:
+                return 1 if problems else 0
+            try:
+                await sleep(every)
+            except (KeyboardInterrupt, asyncio.CancelledError):
+                return 0
     finally:
         await client.aclose()
-    for problem in problems:
-        print(problem, file=sys.stderr)
-    return 1 if problems else 0
 
 
 def main() -> None:
@@ -301,9 +328,18 @@ def main() -> None:
         "collect", help="read current deals into the local memory and check alerts"
     )
     collector.add_argument("groups", nargs="*", help="also read these groups, e.g. playstation")
+    collector.add_argument(
+        "--every",
+        type=parse_interval,
+        metavar="INTERVAL",
+        help="keep running on a timer, e.g. 15m or 1h (at least 5m)",
+    )
     arguments = parser.parse_args()
     if arguments.command == "collect":
-        sys.exit(asyncio.run(collect(arguments.groups)))
+        try:
+            sys.exit(asyncio.run(collect(arguments.groups, every=arguments.every)))
+        except KeyboardInterrupt:
+            sys.exit(0)
     create_server().run()
 
 

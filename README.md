@@ -47,7 +47,12 @@ uv run dealabs-mcp collect playstation smartwatch
 
 Ask Claude for an alert, such as "tell me when a 27-inch OLED monitor drops below €280". Each
 `collect` run then looks for new matching deals and shows a desktop notification with `notify-send`
-(Linux). Each deal is announced once per alert. Run `collect` on a timer for this to be useful.
+(Linux). Each deal is announced once per alert. Leave `collect` running on a timer in your desktop
+session for this to be useful:
+
+```bash
+uv run dealabs-mcp collect --every 15m playstation smartwatch
+```
 
 An alert watches the latest and trending deals, or one group if you name it. There can be 10.
 
