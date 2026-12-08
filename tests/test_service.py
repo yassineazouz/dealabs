@@ -79,6 +79,7 @@ async def test_deal(service, dealabs):
         ({"query": "casque"}, ["2", "4"]),
         ({"query": "TELE oled"}, ["1"]),
         ({"query": "or"}, []),
+        ({"query": "belle"}, []),  # only in the summary, which memory does not keep
         ({"query": "c++ ("}, []),
         ({"max_price": 40}, ["2", "5"]),
         ({"merchant": "fnac"}, ["2"]),
@@ -113,6 +114,8 @@ async def test_find_with_mixed_sources(service, dealabs):
         ("High-Tech", "high-tech"),
         ("Épicerie & Courses", "epicerie-courses"),
         ("https://www.dealabs.com/groupe/tv-4k/", "tv-4k"),
+        ("https://www.dealabs.com/groupe/playstation?sortBy=new", "playstation"),
+        ("https://www.dealabs.com/groupe/jeux-video/#top", "jeux-video"),
         ("../graphql", "graphql"),
     ],
 )
@@ -134,7 +137,7 @@ async def test_max_price_is_what_must_be_paid_now(service, dealabs):
         thread(4, "Jeu D", price=40),
     )
     result = await service.find(group="jeux", max_price=40)
-    assert set(ids(result)) == {"2", "3", "4"}
+    assert set(ids(result)) == {"2", "4"}  # C costs more than 40€, by an unknown amount
 
 
 # --- memory ---
@@ -207,6 +210,23 @@ async def test_deleted_deal_is_not_recalled(service, dealabs):
     assert ids(await service.find(query="casque")) == ["4"]
 
 
+@pytest.mark.parametrize("failure", [httpx.Response(403), httpx.Response(500), "<html></html>"])
+async def test_deal_falls_back_to_memory_when_dealabs_fails(service, dealabs, failure):
+    await service.latest(1)
+    dealabs.pages["/bons-plans/2"] = failure
+    recalled = await service.deal("2")
+    assert (recalled.id, recalled.title, recalled.price) == ("2", "Casque audio", 40)
+    assert recalled.last_seen is not None
+    assert recalled.description is None
+    assert "local memory" in recalled.note
+
+
+async def test_deal_still_fails_when_not_in_memory(service, dealabs):
+    dealabs.pages["/bons-plans/999"] = httpx.Response(500)
+    with pytest.raises(Exception, match="HTTP 500"):
+        await service.deal("999")
+
+
 async def test_history_has_expired_deals_and_price_changes(service, dealabs):
     await service.latest(1)
     dealabs.now += DAY
@@ -223,10 +243,61 @@ async def test_history_has_expired_deals_and_price_changes(service, dealabs):
     assert ids(await service.history(query="casque", max_price=10)) == ["3"]
 
 
+async def test_history_sorts_rss_dates_without_time_zone(service, dealabs):
+    item = rss_item("TV", "https://www.dealabs.com/bons-plans/slug-7").replace("+0100", "-0000")
+    dealabs.pages.update({"/tous": "", "/rss/tous": rss(item)})
+    await service.latest(1)
+    await service.trending(1)
+    assert set(ids(await service.history())) == {"2", "5", "7"}
+
+
 async def test_empty_history(service):
     result = await service.history()
     assert result.deals == []
     assert "empty" in result.note
+
+
+async def test_price_check_uses_pay_now_and_excludes_accessories(service, dealabs):
+    dealabs.pages["/tous"] = listing(
+        thread(1, "Console PS5 (via 50€ sur la carte)", price=350),  # pay_now = 400
+        thread(2, "Console PS5 Slim", price=450),  # pay_now = 450
+        thread(3, "Console PS5 Standard", price=500),  # pay_now = 500
+        thread(4, "Coque PS5", price=15),  # excluded
+        thread(5, "Console PS5 (via ODR)", price=300),  # unknown pay_now -> ignored
+        thread(6, "Code promo PS5", type="Voucher", price=10),  # voucher -> ignored
+    )
+    await service.latest(1)
+
+    summary = await service.price_check("ps5", exclude="coque")
+    assert (summary.sample_size, summary.min_price, summary.median_price, summary.max_price) == (
+        3,
+        400,
+        450,
+        500,
+    )
+    assert summary.cheaper_count is None
+    assert summary.lowest.id == "1"
+    assert "400.0€–500.0€" in summary.note
+
+    below = await service.price_check("ps5", price=420, exclude="coque")
+    assert below.cheaper_count == 1
+    assert "below the median" in below.note
+
+    above = await service.price_check("ps5", price=480, exclude="coque")
+    assert above.cheaper_count == 2
+    assert "above the median" in above.note
+
+    matched = await service.price_check("ps5", price=400, exclude="coque")
+    assert matched.cheaper_count == 0
+    assert "matches the lowest" in matched.note
+
+
+async def test_price_check_empty_and_bad_query(service):
+    empty = await service.price_check("inexistant", price=50)
+    assert (empty.sample_size, empty.min_price, empty.lowest) == (0, None, None)
+    assert "No past deals" in empty.note
+    with pytest.raises(InvalidInput):
+        await service.price_check(" , ")
 
 
 async def test_live_tools_survive_a_broken_memory(service, dealabs, store):

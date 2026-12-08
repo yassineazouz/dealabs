@@ -125,6 +125,12 @@ def test_rss():
     assert (code.id, code.kind, code.price, code.merchant) == ("2", "voucher", None, None)
 
 
+def test_rss_date_without_time_zone_is_utc():
+    item = rss_item("TV").replace("+0100", "-0000")
+    [deal] = parse_rss(rss(item))
+    assert deal.published_at.isoformat() == "2026-12-07T16:07:04+00:00"
+
+
 def test_rss_skips_links_that_are_not_dealabs_deals():
     items = [
         rss_item("a", "https://evil.example/bons-plans/a-1"),

@@ -291,3 +291,93 @@ async def test_a_deleted_alert_stops(service, dealabs, desktop, collect):
     assert desktop.take() == []
     with pytest.raises(NotFound):
         await service.delete_alert(alert.id)
+
+
+# --- changing alerts ---
+
+
+async def test_a_changed_alert_matches_the_new_criteria(service, dealabs, desktop, collect):
+    alert = (await service.create_alert("Écrans", query="écran oled", max_price=280)).alert
+    publish(dealabs, thread(1, "Écran LCD", price=100))
+    dealabs.now += HALF_HOUR  # past the cache
+    changed = await service.update_alert(alert.id, query="écran", name="Tous les écrans")
+    assert ids(changed.deals) == ["1"]  # what matches now is not notified
+    assert changed.alert.name == "Tous les écrans"
+    assert changed.alert.criteria.max_price == 280  # what was not given stays
+    assert await collect() == []
+    assert desktop.take() == []
+
+    publish(dealabs, thread(2, "Écran IPS", price=200))
+    assert await collect() == []
+    [(title, _)] = desktop.take()
+    assert title == "Dealabs : Tous les écrans"
+
+
+async def test_criteria_can_be_cleared(service, dealabs):
+    alert = (await service.create_alert("OLED", query="oled", max_price=10)).alert
+    publish(dealabs, thread(1, "Écran OLED", price=500))
+    dealabs.now += HALF_HOUR
+    changed = await service.update_alert(alert.id, clear=["max_price"])
+    assert changed.alert.criteria.max_price is None
+    assert ids(changed.deals) == ["1"]
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"clear": ["query"]},  # nothing would be left to watch
+        {"clear": ["query"], "query": "oled"},
+        {"clear": ["nope"]},
+        {"name": " "},
+    ],
+)
+async def test_bad_changes_are_refused(service, arguments):
+    alert = (await service.create_alert("OLED", query="oled")).alert
+    with pytest.raises(InvalidInput):
+        await service.update_alert(alert.id, **arguments)
+    [unchanged] = (await service.alerts()).alerts
+    assert (unchanged.name, unchanged.criteria) == (alert.name, alert.criteria)
+
+
+async def test_changing_an_unknown_alert(service):
+    with pytest.raises(NotFound):
+        await service.update_alert(42, paused=True)
+
+
+async def test_a_paused_alert_is_not_checked(service, dealabs, desktop, collect):
+    alert = (await service.create_alert("Écrans", query="écran")).alert
+    paused = await service.update_alert(alert.id, paused=True)
+    assert paused.alert.paused
+    assert "Paused" in paused.note
+    dealabs.requests.clear()
+    publish(dealabs, thread(1, "Écran"))
+    assert await collect() == []
+    assert desktop.take() == []
+    [listed] = (await service.alerts()).alerts
+    assert (listed.paused, listed.last_checked) == (True, None)
+
+
+async def test_resuming_does_not_announce_what_appeared_meanwhile(
+    service, dealabs, desktop, collect
+):
+    alert = (await service.create_alert("Écrans", query="écran")).alert
+    await service.update_alert(alert.id, paused=True)
+    publish(dealabs, thread(1, "Écran A"))
+    assert await collect() == []
+    resumed = await service.update_alert(alert.id, paused=False)
+    assert ids(resumed.deals) == ["1"]
+    assert not resumed.alert.paused
+    assert await collect() == []
+    assert desktop.take() == []
+
+    publish(dealabs, thread(1, "Écran A"), thread(2, "Écran B"))
+    assert await collect() == []
+    [(_, body)] = desktop.take()
+    assert "Écran B" in body and "Écran A" not in body
+
+
+async def test_pausing_sends_no_request(service, dealabs):
+    alert = (await service.create_alert("Écrans", query="écran")).alert
+    dealabs.requests.clear()
+    await service.update_alert(alert.id, paused=True, query="écran oled")
+    assert dealabs.paths == []

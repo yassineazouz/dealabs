@@ -50,6 +50,11 @@ async def test_other_paths_are_never_requested(dealabs, path):
 async def test_deal_path_drops_query():
     assert deal_path(" https://www.dealabs.com/bons-plans/a-1?utm=x#c ") == "/bons-plans/a-1"
     assert deal_path("https://dealabs.com/codes-promo/b-2") == "/codes-promo/b-2"
+    assert deal_path("http://www.dealabs.com/bons-plans/a-1") == "/bons-plans/a-1"
+    assert deal_path("www.dealabs.com/bons-plans/a-1?x=1") == "/bons-plans/a-1"
+    assert deal_path("dealabs.com/codes-promo/b-2#top") == "/codes-promo/b-2"
+    assert deal_path("/bons-plans/a-1?utm=x") == "/bons-plans/a-1"
+    assert deal_path("12345") == "/bons-plans/12345"
 
 
 @pytest.mark.parametrize(
@@ -57,7 +62,7 @@ async def test_deal_path_drops_query():
     [
         "",
         "a-1",
-        "http://www.dealabs.com/bons-plans/a-1",
+        "//www.dealabs.com/bons-plans/a-1",
         "https://evil.example/bons-plans/a-1",
         "https://www.dealabs.com.evil.example/bons-plans/a-1",
         "https://www.dealabs.com@evil.example/bons-plans/a-1",

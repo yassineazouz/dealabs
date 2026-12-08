@@ -16,7 +16,9 @@ Install [uv](https://docs.astral.sh/uv/), then start `claude` in this folder and
 | `get_deal` | One deal's full details |
 | `find_deals` | Filter by words, price, merchant or temperature |
 | `search_history` | Past deals and their prices, from local memory |
+| `price_check` | Compare a price against past deals (min, median, max) |
 | `create_alert`, `list_alerts`, `delete_alert` | Desktop notifications for new deals |
+| `update_alert` | Change, pause or resume an alert |
 
 `find_deals` covers the latest and trending deals (about 60), or the first page of a group, plus
 deals seen in the last 7 days. It is not a full Dealabs search.
@@ -26,7 +28,7 @@ deals seen in the last 7 days. It is not a full Dealabs search.
 Dealabs shows prices after refunds and store credit that come later. A console at 350€ "via 50€ sur
 la carte" costs 400€ at checkout. Each deal therefore has `pay_now`, the amount due now, and
 `later_credits`, what comes back. Both are estimated from the title; `pay_now` is empty when the
-title gives no amount. `max_price` filters on `pay_now`.
+title gives no amount. `max_price` filters on `pay_now` and leaves out deals where it is empty.
 
 ## Memory
 
@@ -46,9 +48,17 @@ uv run dealabs-mcp collect playstation smartwatch
 
 Ask Claude for an alert, such as "tell me when a 27-inch OLED monitor drops below €280". Each
 `collect` run then looks for new matching deals and shows a desktop notification with `notify-send`
-(Linux). Each deal is announced once per alert. Run `collect` on a timer for this to be useful.
+(Linux). Each deal is announced once per alert. Leave `collect` running on a timer in your desktop
+session for this to be useful:
+
+```bash
+uv run dealabs-mcp collect --every 15m playstation smartwatch
+```
 
 An alert watches the latest and trending deals, or one group if you name it. There can be 10.
+
+Ask Claude to change an alert, or to pause it while you are away. A changed or resumed alert does
+not announce the deals that match it already, nor those that appeared while it was paused.
 
 ## How it works
 

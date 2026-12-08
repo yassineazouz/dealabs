@@ -211,3 +211,28 @@ def test_alert_deleted_during_a_check(store):
     store.mark_checked(alert.id, NOW)
     assert store.alert_hits(alert.id) == set()
     assert store.add_alert("Autre", Criteria(query="x"), NOW).id != alert.id
+
+
+def test_file_from_before_paused_alerts(store):
+    db = sqlite3.connect(store.path.parent.mkdir() or store.path)
+    db.executescript(
+        "CREATE TABLE alerts (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, "
+        "criteria TEXT NOT NULL, created_at INTEGER NOT NULL, last_checked INTEGER);"
+        "INSERT INTO alerts (name, criteria, created_at) VALUES ('Écrans', '{\"query\":\"x\"}', 1);"
+        "PRAGMA user_version = 1;"
+    )
+    db.close()
+    [alert] = store.alerts()
+    assert not alert.paused
+    paused = store.update_alert(alert.id, alert.name, alert.criteria, True, NOW)
+    assert paused.paused and store.alerts() == [paused]
+
+
+def test_resuming_restarts_the_checks(store):
+    alert = store.add_alert("Écrans", Criteria(query="écran"), EVER)
+    store.mark_checked(alert.id, EVER)
+    kept = store.update_alert(alert.id, "Écrans", alert.criteria, False, NOW, ["1"])
+    assert kept.last_checked == EVER
+    restarted = store.update_alert(alert.id, "Écrans", alert.criteria, False, NOW, restart=True)
+    assert restarted.last_checked == NOW
+    assert store.alert_hits(alert.id) == {"1"}

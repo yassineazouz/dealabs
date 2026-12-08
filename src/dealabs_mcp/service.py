@@ -3,11 +3,20 @@
 import asyncio
 import logging
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from datetime import datetime, timedelta
+from statistics import median
 
 from .client import DealabsClient, Page, deal_path
-from .errors import DealabsError, InvalidInput, NotFound, ParseError, StoreError
+from .errors import (
+    Blocked,
+    DealabsError,
+    FetchError,
+    InvalidInput,
+    NotFound,
+    ParseError,
+    StoreError,
+)
 from .models import (
     Alert,
     AlertList,
@@ -19,6 +28,7 @@ from .models import (
     History,
     NewAlert,
     PastDeal,
+    PriceCheck,
 )
 from .notify import alert_message
 from .parsers import parse_deal_page, parse_listing, parse_rss
@@ -41,7 +51,8 @@ logger = logging.getLogger(__name__)
 
 def group_slug(group: str) -> str:
     """Turn 'High-Tech' or a /groupe/ URL into the slug Dealabs uses."""
-    name = fold(group.strip()).rstrip("/").rsplit("/groupe/", 1)[-1]
+    name = re.split(r"[?#]", fold(group.strip()), maxsplit=1)[0]
+    name = name.rstrip("/").rsplit("/groupe/", 1)[-1]
     slug = re.sub(r"[^a-z0-9]+", "-", name).strip("-")
     if not slug or len(slug) > 80:
         raise InvalidInput("Expected a Dealabs group such as 'high-tech' or 'playstation'.")
@@ -97,18 +108,34 @@ class DealabsService:
 
     async def deal(self, url: str) -> DealDetail:
         path = deal_path(url)
+        deal_id = re.split(r"[-/]", path)[-1]
         try:
             page = await self._client.get(path)
+            deal = parse_deal_page(page.text)
         except NotFound:
-            deal_id = re.split(r"[-/]", path)[-1]
             try:
                 await asyncio.to_thread(self._store.mark_expired, deal_id)
             except StoreError as error:
                 logger.warning("%s", error)
             raise
-        deal = parse_deal_page(page.text)
+        except (Blocked, FetchError, ParseError) as error:
+            if recalled := await self._recall_one(deal_id):
+                return DealDetail(
+                    **recalled.model_dump(include=set(Deal.model_fields)),
+                    groups=[recalled.group] if recalled.group else [],
+                    note=f"Could not read Dealabs ({error}); showing what is in local memory "
+                    "(no description, may be outdated).",
+                )
+            raise
         await self._remember([deal], page)
         return deal
+
+    async def _recall_one(self, deal_id: str) -> PastDeal | None:
+        try:
+            return await asyncio.to_thread(self._store.get, deal_id)
+        except StoreError as error:
+            logger.warning("%s", error)
+            return None
 
     # --- searching ---
 
@@ -190,6 +217,76 @@ class DealabsService:
             deal.price_history = await asyncio.to_thread(self._store.prices, deal.id)
         return History(deals=deals, note=f"{len(found)} matches. {await self.memory_status()}")
 
+    async def price_check(
+        self,
+        query: str,
+        price: float | None = None,
+        group: str | None = None,
+        merchant: str | None = None,
+        exclude: str | None = None,
+        days: int = 180,
+    ) -> PriceCheck:
+        clean_query = " ".join(words(query))
+        if not clean_query:
+            raise InvalidInput("Expected at least one word to compare prices for.")
+        criteria = Criteria(query=clean_query, merchant=merchant, exclude=exclude)
+        found = [
+            deal
+            for deal in await self._recall(clean_query, group, days)
+            if deal.kind == "deal" and deal.pay_now is not None and _matches(deal, criteria)
+        ]
+        status = await self.memory_status()
+        if not found:
+            return PriceCheck(
+                query=clean_query,
+                price=price,
+                sample_size=0,
+                note=f"No past deals with a known checkout price in the last {days} days. {status}",
+            )
+        costs = [deal.pay_now for deal in found if deal.pay_now is not None]
+        low, med, high = round(min(costs), 2), round(median(costs), 2), round(max(costs), 2)
+        lowest = min(
+            found, key=lambda d: (d.pay_now, -(d.published_at or d.first_seen).timestamp())
+        )
+        recent = sorted(found, key=lambda d: d.published_at or d.first_seen, reverse=True)[:5]
+        cheaper = sum(1 for cost in costs if cost < price) if price is not None else None
+        if price is None:
+            summary = (
+                f"{len(found)} past deals in the last {days} days: {low}€–{high}€ (median {med}€)."
+            )
+        elif price < low:
+            summary = (
+                f"{price}€ beats the lowest remembered price "
+                f"({low}€, median {med}€ across {len(found)} deals)."
+            )
+        elif price == low:
+            summary = (
+                f"{price}€ matches the lowest remembered price "
+                f"({low}€, median {med}€ across {len(found)} deals)."
+            )
+        elif price <= med:
+            summary = (
+                f"{price}€ is below the median ({med}€; "
+                f"{cheaper} of {len(found)} deals were cheaper, lowest {low}€)."
+            )
+        else:
+            summary = (
+                f"{price}€ is above the median ({med}€; "
+                f"{cheaper} of {len(found)} deals were cheaper, lowest {low}€)."
+            )
+        return PriceCheck(
+            query=clean_query,
+            price=price,
+            sample_size=len(found),
+            min_price=low,
+            median_price=med,
+            max_price=high,
+            cheaper_count=cheaper,
+            lowest=lowest,
+            recent=recent,
+            note=f"{summary} {status}",
+        )
+
     async def _recall(self, query: str | None, group: str | None, days: int) -> list[PastDeal]:
         since = self._client.now() - timedelta(days=days)
         slug = group_slug(group) if group else None
@@ -213,7 +310,9 @@ class DealabsService:
         wrong.
         """
         started = self._client.now()
-        alerts = await asyncio.to_thread(self._store.alerts)
+        alerts = [
+            alert for alert in await asyncio.to_thread(self._store.alerts) if not alert.paused
+        ]
         problems = []
         lists_read = True
         for path in LISTS:
@@ -262,28 +361,82 @@ class DealabsService:
         name = name.strip()
         if not name:
             raise InvalidInput("The alert needs a name.")
-        criteria = Criteria(
-            query=" ".join(words(query)) or None,
-            group=group_slug(group) if group and group.strip() else None,
-            max_price=max_price,
-            merchant=(merchant or "").strip() or None,
-            min_temperature=min_temperature,
-            exclude=" ".join(words(exclude)) or None,
-        )
-        if not (criteria.query or criteria.group or criteria.merchant):
-            raise InvalidInput("An alert needs a query, a group or a merchant.")
-        if criteria.group:  # so that the first check does not announce what is already there
-            await self._alert_group(criteria.group, criteria.min_temperature is not None)
-        found = await self.find(**criteria.model_dump(), limit=10_000)
+        criteria = _alert_criteria(query, group, max_price, merchant, min_temperature, exclude)
+        found = await self._current_matches(criteria)
         alert = await asyncio.to_thread(
             self._store.add_alert,
             name,
             criteria,
             self._client.now(),
-            [deal.id for deal in found.deals],
+            [deal.id for deal in found],
         )
-        note = f"{len(found.deals)} current matches. {ALERT_NOTE}"
-        return NewAlert(alert=alert, deals=found.deals[:ALERT_DEALS], note=note)
+        note = f"{len(found)} current matches. {ALERT_NOTE}"
+        return NewAlert(alert=alert, deals=found[:ALERT_DEALS], note=note)
+
+    async def update_alert(
+        self,
+        alert_id: int,
+        name: str | None = None,
+        query: str | None = None,
+        group: str | None = None,
+        max_price: float | None = None,
+        merchant: str | None = None,
+        min_temperature: float | None = None,
+        exclude: str | None = None,
+        paused: bool | None = None,
+        clear: Iterable[str] = (),
+    ) -> NewAlert:
+        """Change what is given, remove the criteria named in clear, keep the rest."""
+        current = await asyncio.to_thread(self._store.alert, alert_id)
+        changes = {
+            key: value
+            for key, value in {
+                "query": query,
+                "group": group,
+                "max_price": max_price,
+                "merchant": merchant,
+                "min_temperature": min_temperature,
+                "exclude": exclude,
+            }.items()
+            if value is not None
+        }
+        clear = set(clear)
+        if unknown := clear - set(Criteria.model_fields):
+            raise InvalidInput(f"Alerts have no criterion {sorted(unknown)[0]!r}.")
+        if both := clear & changes.keys():
+            raise InvalidInput(f"{sorted(both)[0]!r} cannot be both changed and cleared.")
+        fields = {**current.criteria.model_dump(), **dict.fromkeys(clear), **changes}
+        criteria = _alert_criteria(**fields)
+        name = current.name if name is None else name.strip()
+        if not name:
+            raise InvalidInput("The alert needs a name.")
+        paused = current.paused if paused is None else paused
+
+        # Like a new alert, a changed or resumed one does not announce what is already there.
+        resumed = current.paused and not paused
+        found: list[Deal] = []
+        if not paused and (resumed or criteria != current.criteria):
+            found = await self._current_matches(criteria)
+        alert = await asyncio.to_thread(
+            self._store.update_alert,
+            alert_id,
+            name,
+            criteria,
+            paused,
+            self._client.now(),
+            [deal.id for deal in found],
+            resumed,
+        )
+        if paused:
+            note = "Paused: `dealabs-mcp collect` skips this alert until it is resumed."
+        else:
+            note = f"{len(found)} current matches. {ALERT_NOTE}"
+        return NewAlert(alert=alert, deals=found[:ALERT_DEALS], note=note)
+
+    async def _current_matches(self, criteria: Criteria) -> list[Deal]:
+        if criteria.group:  # so that the first check does not announce what is already there
+            await self._alert_group(criteria.group, criteria.min_temperature is not None)
+        return (await self.find(**criteria.model_dump(), limit=10_000)).deals
 
     async def alerts(self) -> AlertList:
         alerts = [
@@ -348,11 +501,32 @@ def _limited(result: DealList, limit: int) -> DealList:
     return result.model_copy(update={"deals": result.deals[:limit]})
 
 
+def _alert_criteria(
+    query: str | None = None,
+    group: str | None = None,
+    max_price: float | None = None,
+    merchant: str | None = None,
+    min_temperature: float | None = None,
+    exclude: str | None = None,
+) -> Criteria:
+    criteria = Criteria(
+        query=" ".join(words(query)) or None,
+        group=group_slug(group) if group and group.strip() else None,
+        max_price=max_price,
+        merchant=(merchant or "").strip() or None,
+        min_temperature=min_temperature,
+        exclude=" ".join(words(exclude)) or None,
+    )
+    if not (criteria.query or criteria.group or criteria.merchant):
+        raise InvalidInput("An alert needs a query, a group or a merchant.")
+    return criteria
+
+
 def _matches(deal: Deal, criteria: Criteria) -> bool:
     """Whether a deal satisfies the criteria, apart from its group."""
     if criteria.max_price is not None:
-        cost = deal.pay_now if deal.pay_now is not None else deal.price
-        if cost is None or cost > criteria.max_price:
+        # Without pay_now, the price leaves out credits of unknown amount: it would be too low.
+        if deal.pay_now is None or deal.pay_now > criteria.max_price:
             return False
     if criteria.min_temperature is not None and (
         deal.temperature is None or deal.temperature < criteria.min_temperature
@@ -360,7 +534,8 @@ def _matches(deal: Deal, criteria: Criteria) -> bool:
         return False
     if criteria.merchant and fold(criteria.merchant.strip()) not in fold(deal.merchant or ""):
         return False
-    haystack = fold(" ".join(filter(None, [deal.title, deal.merchant, deal.group, deal.summary])))
+    # Not the summary: memory does not keep it, and alerts must match as find_deals did.
+    haystack = fold(" ".join(filter(None, [deal.title, deal.merchant, deal.group])))
 
     def has(word: str) -> bool:
         # It must start a word in the deal: "tele" finds "téléviseur", "or" skips "Ford".
