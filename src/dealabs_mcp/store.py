@@ -215,6 +215,33 @@ class DealStore:
             ).fetchall()
         return [PricePoint(seen_at=_time(seen_at), price=price) for seen_at, price in rows]
 
+    def price_changed(
+        self, since: datetime, query: str = "", group: str | None = None
+    ) -> list[PastDeal]:
+        """Deals seen since a date that have at least two recorded prices."""
+        sql = (
+            "SELECT data, first_seen, last_seen FROM deals WHERE last_seen >= ? "
+            "AND id IN (SELECT deal_id FROM prices GROUP BY deal_id HAVING count(*) >= 2)"
+        )
+        parameters: list[Any] = [int(since.timestamp())]
+        for word in words(query):
+            sql += " AND instr(search, ?) > 0"
+            parameters.append(word)
+        if group:
+            sql += " AND id IN (SELECT deal_id FROM deal_groups WHERE slug = ?)"
+            parameters.append(group)
+        with self._transaction() as db:
+            deals = _past_deals(db.execute(sql, parameters))
+            for deal in deals:
+                rows = db.execute(
+                    "SELECT seen_at, price FROM prices WHERE deal_id = ? ORDER BY seen_at",
+                    (deal.id,),
+                ).fetchall()
+                deal.price_history = [
+                    PricePoint(seen_at=_time(seen_at), price=price) for seen_at, price in rows
+                ]
+        return deals
+
     def stats(self) -> Stats:
         with self._transaction() as db:
             count, since = db.execute("SELECT count(*), min(first_seen) FROM deals").fetchone()

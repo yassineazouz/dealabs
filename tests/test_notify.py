@@ -1,5 +1,7 @@
+import json
 import subprocess
 
+import httpx
 import pytest
 from conftest import START
 
@@ -14,10 +16,17 @@ def deal(title="Écran", **fields):
     return Deal(id="1", kind="deal", title=title, url="https://example.test/1", **fields)
 
 
+@pytest.fixture(autouse=True)
+def no_webhook(monkeypatch):
+    monkeypatch.delenv(notify.NOTIFY_URL_ENV, raising=False)
+
+
 @pytest.fixture
 def commands(monkeypatch):
     commands = []
-    monkeypatch.setattr(subprocess, "run", lambda command, **_: commands.append(command))
+    monkeypatch.setattr(
+        subprocess, "run", lambda command, **kwargs: commands.append((command, kwargs))
+    )
     return commands
 
 
@@ -42,9 +51,77 @@ def test_control_characters_are_removed():
 
 
 def test_text_is_shown_as_is(commands):
-    notify.send("--help", r"<b>A & B</b> l'écran \n")
-    [command] = commands
+    notify.send_desktop("--help", r"<b>A & B</b> l'écran \n", platform="linux")
+    [(command, _)] = commands
     assert command[-3:] == ["--", "--help", r"&lt;b&gt;A &amp; B&lt;/b&gt; l'écran \\n"]
+
+
+def test_macos_notification(commands):
+    notify.send_desktop("Dealabs : OLED", 'Écran 27"', platform="darwin")
+    [(command, _)] = commands
+    assert command[0] == "osascript"
+    assert command[-3:] == ["--", "Dealabs : OLED", 'Écran 27"']
+
+
+def test_windows_notification(commands):
+    notify.send_desktop("Dealabs : <OLED>", "A & B", platform="win32")
+    [(command, kwargs)] = commands
+    assert command[0] == "powershell"
+    assert kwargs["env"]["DEALABS_TITLE"] == "Dealabs : &lt;OLED&gt;"
+    assert kwargs["env"]["DEALABS_BODY"] == "A &amp; B"
+
+
+def test_ntfy_webhook():
+    sent = []
+
+    def handler(request):
+        sent.append(request)
+        return httpx.Response(200)
+
+    notify.send_webhook(
+        "https://ntfy.sh/mon-sujet", "Dealabs : Écran", "250 € · OLED", httpx.MockTransport(handler)
+    )
+    [req] = sent
+    assert str(req.url) == "https://ntfy.sh/mon-sujet"
+    assert req.content.decode("utf-8") == "250 € · OLED"
+    assert "=?utf-8?" in req.headers["title"]
+
+
+def test_discord_webhook():
+    sent = []
+
+    def handler(request):
+        sent.append(request)
+        return httpx.Response(204)
+
+    notify.send_webhook(
+        "https://discord.com/api/webhooks/123/secret",
+        "Dealabs : OLED",
+        "250 €",
+        httpx.MockTransport(handler),
+    )
+    [req] = sent
+    assert json.loads(req.content) == {"content": "**Dealabs : OLED**\n250 €"}
+
+
+def test_send_uses_env_webhook(monkeypatch):
+    called = []
+    monkeypatch.setenv(notify.NOTIFY_URL_ENV, "https://ntfy.sh/test")
+    monkeypatch.setattr(notify, "send_webhook", lambda *args: called.append(args))
+    notify.send("Title", "Body")
+    assert called == [("https://ntfy.sh/test", "Title", "Body")]
+
+
+def test_webhook_errors():
+    with pytest.raises(NotifyError, match="Invalid"):
+        notify.send_webhook("file:///etc/passwd", "a", "b")
+    with pytest.raises(NotifyError):
+        notify.send_webhook(
+            "https://ntfy.sh/test",
+            "a",
+            "b",
+            httpx.MockTransport(lambda _: httpx.Response(500)),
+        )
 
 
 @pytest.mark.parametrize(

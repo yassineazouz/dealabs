@@ -115,6 +115,21 @@ class PriceCheck(BaseModel):
     content_notice: str = CONTENT_NOTICE
 
 
+class PriceDrop(BaseModel):
+    deal: PastDeal
+    previous_price: float = Field(description="Initial remembered price in euros.")
+    current_price: float = Field(description="Latest remembered price in euros.")
+    drop_euros: float = Field(description="Amount dropped in euros.")
+    drop_percent: float | None = Field(None, description="Percentage dropped.")
+    dropped_at: datetime = Field(description="When the lower price was first seen.")
+
+
+class PriceDropList(BaseModel):
+    drops: list[PriceDrop]
+    note: str
+    content_notice: str = CONTENT_NOTICE
+
+
 class DealList(BaseModel):
     deals: list[Deal]
     source: Literal["page", "rss", "mixed"]
@@ -131,6 +146,7 @@ class Criteria(BaseModel):
     merchant: str | None = None
     min_temperature: float | None = None
     exclude: str | None = None
+    kind: Literal["deal", "voucher"] | None = None
 
 
 class Alert(BaseModel):
