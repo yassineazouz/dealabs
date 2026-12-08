@@ -46,10 +46,18 @@ def is_allowed(path: str) -> bool:
 
 
 def deal_path(url: str) -> str:
-    """Return the path of a Dealabs deal URL, dropping its query string and fragment."""
+    """Return the path of a Dealabs deal URL, path or numeric ID, dropping query and fragment."""
+    raw = url.strip()
+    if re.fullmatch(r"\d+", raw):
+        return f"/bons-plans/{raw}"
+    if raw.startswith(("www.dealabs.com/", "dealabs.com/")):
+        raw = "https://" + raw
     try:
-        parts = urlsplit(url.strip())
-        valid = parts.scheme == "https" and parts.netloc in _HOSTS
+        parts = urlsplit(raw)
+        if parts.scheme:
+            valid = parts.scheme in ("http", "https") and parts.netloc in _HOSTS
+        else:
+            valid = not parts.netloc and raw.startswith("/") and not raw.startswith("//")
     except ValueError:
         valid = False
     if not valid or not _DEAL_PATH.fullmatch(parts.path):

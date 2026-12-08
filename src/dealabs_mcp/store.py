@@ -51,7 +51,8 @@ CREATE TABLE IF NOT EXISTS alerts (
     name TEXT NOT NULL,
     criteria TEXT NOT NULL,      -- the Criteria as JSON
     created_at INTEGER NOT NULL,
-    last_checked INTEGER
+    last_checked INTEGER,
+    paused INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS alert_hits ( -- deals the user already knows about
     alert_id INTEGER NOT NULL REFERENCES alerts (id) ON DELETE CASCADE,
@@ -61,6 +62,9 @@ CREATE TABLE IF NOT EXISTS alert_hits ( -- deals the user already knows about
 ) WITHOUT ROWID;
 """
 _TABLES = {"deals", "prices", "deal_groups", "alerts", "alert_hits"}
+# Columns added since, which older copies of the server do not read.
+_COLUMNS = {"alerts": {"paused": "INTEGER NOT NULL DEFAULT 0"}}
+_ALERT_COLUMNS = "id, name, criteria, created_at, last_checked, paused"
 
 
 @dataclass(frozen=True)
@@ -113,6 +117,17 @@ class DealStore:
             db.executescript(
                 f"BEGIN IMMEDIATE; {_SCHEMA} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
             )
+        for table, columns in _COLUMNS.items():
+            if columns.keys() - _columns(db, table):
+                db.execute("BEGIN IMMEDIATE")
+                try:
+                    # Read again: another process may have added them meanwhile.
+                    for name in columns.keys() - _columns(db, table):
+                        db.execute(f"ALTER TABLE {table} ADD COLUMN {name} {columns[name]}")
+                    db.commit()
+                except BaseException:
+                    db.rollback()
+                    raise
 
     def record(
         self,
@@ -170,6 +185,16 @@ class DealStore:
                 data = json.dumps({**json.loads(row[0]), "expired": True}, ensure_ascii=False)
                 db.execute("UPDATE deals SET data = ? WHERE id = ?", (data, deal_id))
 
+    def get(self, deal_id: str) -> PastDeal | None:
+        with self._transaction() as db:
+            row = db.execute(
+                "SELECT data, first_seen, last_seen FROM deals WHERE id = ?", (deal_id,)
+            ).fetchone()
+        if row is None:
+            return None
+        found = _past_deals([row])
+        return found[0] if found else None
+
     def search(self, since: datetime, query: str = "", group: str | None = None) -> list[PastDeal]:
         """Deals seen since a date whose text contains every word of the query."""
         sql = "SELECT data, first_seen, last_seen FROM deals WHERE last_seen >= ?"
@@ -218,22 +243,61 @@ class DealStore:
 
     def alerts(self) -> list[Alert]:
         with self._transaction() as db:
-            rows = db.execute(
-                "SELECT id, name, criteria, created_at, last_checked FROM alerts ORDER BY id"
-            ).fetchall()
+            rows = db.execute(f"SELECT {_ALERT_COLUMNS} FROM alerts ORDER BY id").fetchall()
+        return [self._alert(row) for row in rows]
+
+    def alert(self, alert_id: int) -> Alert:
+        with self._transaction() as db:
+            row = db.execute(
+                f"SELECT {_ALERT_COLUMNS} FROM alerts WHERE id = ?", (alert_id,)
+            ).fetchone()
+        if row is None:
+            raise NotFound(f"There is no alert {alert_id}.")
+        return self._alert(row)
+
+    def _alert(self, row: tuple[Any, ...]) -> Alert:
+        alert_id, name, criteria, created_at, last_checked, paused = row
         try:
-            return [
-                Alert(
-                    id=alert_id,
-                    name=name,
-                    criteria=Criteria.model_validate_json(criteria),
-                    created_at=_time(created_at),
-                    last_checked=None if last_checked is None else _time(last_checked),
-                )
-                for alert_id, name, criteria, created_at, last_checked in rows
-            ]
+            return Alert(
+                id=alert_id,
+                name=name,
+                criteria=Criteria.model_validate_json(criteria),
+                created_at=_time(created_at),
+                last_checked=None if last_checked is None else _time(last_checked),
+                paused=bool(paused),
+            )
         except ValidationError as error:
             raise StoreError(f"An alert in {self.path} cannot be read.") from error
+
+    def update_alert(
+        self,
+        alert_id: int,
+        name: str,
+        criteria: Criteria,
+        paused: bool,
+        updated_at: datetime,
+        known: Iterable[str] = (),
+        restart: bool = False,
+    ) -> Alert:
+        """Change an alert. Deals whose IDs are known do not count as new for it.
+
+        Set restart to look for new deals only from updated_at on.
+        """
+        now = int(updated_at.timestamp())
+        with self._transaction() as db:
+            db.execute("BEGIN IMMEDIATE")
+            updated = db.execute(
+                "UPDATE alerts SET name = ?, criteria = ?, paused = ?, "
+                "last_checked = CASE WHEN ? THEN ? ELSE last_checked END WHERE id = ?",
+                (name, criteria.model_dump_json(exclude_none=True), paused, restart, now, alert_id),
+            ).rowcount
+            if not updated:
+                raise NotFound(f"There is no alert {alert_id}.")
+            db.executemany(
+                "INSERT OR IGNORE INTO alert_hits VALUES (?, ?, ?)",
+                [(alert_id, deal_id, now) for deal_id in known],
+            )
+        return self.alert(alert_id)
 
     def delete_alert(self, alert_id: int) -> None:
         with self._transaction() as db:
@@ -272,6 +336,10 @@ class DealStore:
                 "UPDATE alerts SET last_checked = ? WHERE id = ?",
                 (int(checked_at.timestamp()), alert_id),
             )
+
+
+def _columns(db: sqlite3.Connection, table: str) -> set[str]:
+    return {row[1] for row in db.execute(f"PRAGMA table_info({table})")}
 
 
 def _past_deals(rows: Iterable[tuple[str, int, int]]) -> list[PastDeal]:

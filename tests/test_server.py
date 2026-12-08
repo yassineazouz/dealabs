@@ -1,10 +1,12 @@
+import argparse
+
 import httpx
 import pytest
 from mcp import Client
 from samples import deal_page, listing, thread
 
 from dealabs_mcp.models import Criteria
-from dealabs_mcp.server import collect, create_server
+from dealabs_mcp.server import collect, create_server, parse_interval
 
 pytestmark = pytest.mark.anyio
 
@@ -21,13 +23,16 @@ async def test_tools_say_what_they_change(dealabs):
         "get_deal",
         "find_deals",
         "search_history",
+        "price_check",
         "create_alert",
+        "update_alert",
         "list_alerts",
         "delete_alert",
     }
     assert all(tool.description for tool in tools)
     assert {tool.name for tool in tools if not tool.annotations.read_only_hint} == {
         "create_alert",
+        "update_alert",
         "delete_alert",
     }
     assert [tool.name for tool in tools if tool.annotations.destructive_hint] == ["delete_alert"]
@@ -86,6 +91,27 @@ async def test_search_history(dealabs, store):
     assert [point["price"] for point in deal["price_history"]] == [75]
 
 
+async def test_price_check_tool(dealabs, store):
+    dealabs.pages["/tous"] = listing(
+        thread(1, "Clavier mécanique", price=60),
+        thread(2, "Clavier mécanique Pro", price=90),
+    )
+    async with Client(create_server(dealabs.client, store)) as client:
+        await client.call_tool("get_latest_deals", {})
+        result = await client.call_tool("price_check", {"query": "clavier", "price": 55})
+    assert not result.is_error
+    data = result.structured_content
+    assert (data["sample_size"], data["min_price"], data["median_price"], data["max_price"]) == (
+        2,
+        60,
+        75,
+        90,
+    )
+    assert data["cheaper_count"] == 0
+    assert data["lowest"]["id"] == "1"
+    assert "beats the lowest" in data["note"]
+
+
 async def test_recalled_deals_fit_the_output_of_find_deals(dealabs, store):
     dealabs.pages["/tous"] = dealabs.pages["/tendance"] = listing(thread(1, "Clavier"))
     async with Client(create_server(dealabs.client, store)) as client:
@@ -130,6 +156,13 @@ async def test_alert_tools(dealabs, store):
         assert [alert["name"] for alert in listed["alerts"]] == ["Claviers"]
         assert [deal["id"] for deal in listed["alerts"][0]["deals"]] == ["1"]
 
+        paused = await client.call_tool(
+            "update_alert", {"alert_id": alert_id, "paused": True, "clear": ["exclude"]}
+        )
+        assert paused.structured_content["alert"]["paused"] is True
+        wrong = await client.call_tool("update_alert", {"alert_id": alert_id, "clear": ["x"]})
+        assert wrong.is_error
+
         deleted = await client.call_tool("delete_alert", {"alert_id": alert_id})
         assert deleted.structured_content["alerts"] == []
         again = await client.call_tool("delete_alert", {"alert_id": alert_id})
@@ -145,3 +178,59 @@ async def test_collect_command_notifies(dealabs, store):
     shown = []
     assert await collect([], dealabs.client, store, lambda *message: shown.append(message)) == 0
     assert [title for title, _ in shown] == ["Dealabs : Souris"]
+
+
+@pytest.mark.parametrize(
+    ("text", "seconds"), [("5m", 300), ("15m", 900), ("1h", 3600), ("2H", 7200)]
+)
+def test_parse_interval(text, seconds):
+    assert parse_interval(text) == seconds
+
+
+@pytest.mark.parametrize("text", ["", "4m", "0h", "15", "10s", "1h30m"])
+def test_bad_interval(text):
+    with pytest.raises(argparse.ArgumentTypeError):
+        parse_interval(text)
+
+
+async def test_collect_every_repeats_until_stopped(dealabs, store, capsys):
+    dealabs.pages["/tous"] = dealabs.pages["/tendance"] = listing(thread(1, "Souris"))
+    store.add_alert("Claviers", Criteria(query="clavier"), dealabs.date)
+    shown = []
+    waits = []
+
+    async def sleep(seconds):
+        waits.append(seconds)
+        if len(waits) == 1:
+            dealabs.now += seconds
+            dealabs.pages["/tous"] = listing(thread(1, "Souris"), thread(2, "Clavier"))
+            return
+        raise KeyboardInterrupt
+
+    code = await collect(
+        [], dealabs.client, store, lambda *msg: shown.append(msg), every=900, sleep=sleep
+    )
+    assert code == 0
+    assert waits == [900, 900]
+    assert [title for title, _ in shown] == ["Dealabs : Claviers"]
+    assert capsys.readouterr().out.count("holds") == 2
+
+
+async def test_collect_every_keeps_going_after_errors(dealabs, store, capsys):
+    dealabs.pages["/tous"] = httpx.Response(500)
+    dealabs.pages["/tendance"] = listing(thread(1, "Souris"))
+    runs = 0
+
+    async def sleep(seconds):
+        nonlocal runs
+        runs += 1
+        if runs == 1:
+            dealabs.now += seconds
+            dealabs.pages["/tous"] = listing(thread(1, "Souris"))
+            return
+        raise KeyboardInterrupt
+
+    assert await collect([], dealabs.client, store, every=900, sleep=sleep) == 0
+    captured = capsys.readouterr()
+    assert "HTTP 500" in captured.err
+    assert "holds 1 deals" in captured.out
