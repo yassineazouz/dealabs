@@ -1,106 +1,52 @@
-# dealabs
+# dealabs-mcp
 
-A local [MCP](https://modelcontextprotocol.io) server for browsing deals on
-[Dealabs](https://www.dealabs.com). It needs no account or API key. Unofficial, for personal use.
+**Hunt real prices on [Dealabs](https://www.dealabs.com) straight from your AI assistant.**  
+Local [MCP](https://modelcontextprotocol.io) server with checkout price decoding, SQLite price memory, and live alerts. Zero API key. Zero account.
 
-## Use it
+## Quickstart
 
-Install [uv](https://docs.astral.sh/uv/), then start `claude` in this folder and approve the
-`dealabs` server; [.mcp.json](.mcp.json) starts it.
-
-| Tool | What it does |
-|---|---|
-| `get_latest_deals` | Newest deals and vouchers |
-| `get_trending_deals` | Deals trending now |
-| `get_group_deals` | Deals in a group, such as `high-tech` or `playstation` |
-| `get_deal` | One deal's full details |
-| `find_deals` | Filter by words, price, merchant or temperature |
-| `search_history` | Past deals and their prices, from local memory |
-| `price_check` | Compare a price against past deals (min, median, max) |
-| `get_price_drops` | Active deals in memory whose price dropped |
-| `create_alert`, `list_alerts`, `delete_alert` | Desktop notifications for new deals |
-| `update_alert` | Change, pause or resume an alert |
-
-`find_deals` covers the latest and trending deals (about 60), or the first page of a group, plus
-deals seen in the last 7 days. It is not a full Dealabs search.
-
-## Real price
-
-Dealabs shows prices after refunds and store credit that come later. A console at 350€ "via 50€ sur
-la carte" costs 400€ at checkout. Each deal therefore has `pay_now`, the amount due now, and
-`later_credits`, what comes back. Both are estimated from the title; `pay_now` is empty when the
-title gives no amount. `max_price` filters on `pay_now` and leaves out deals where it is empty.
-
-## Memory
-
-Every deal the server sees is saved in a SQLite file on this machine,
-`~/.local/share/dealabs-mcp/deals.db` (set `DEALABS_MCP_DB` to move it). It holds titles, prices,
-merchants and links, not descriptions or usernames, and forgets deals not seen for a year. Delete
-the file to start over.
-
-The memory only grows when Dealabs is read. To feed it, run this now and then, with any groups you
-follow:
-
+**With Docker** (ready to run):
 ```bash
-uv run dealabs-mcp collect playstation smartwatch
-```
+# MCP server (stdio)
+docker run -i --rm -v dealabs-data:/data mihou9/dealabs-mcp:latest
 
-## Alerts
-
-Ask Claude for an alert, such as "tell me when a 27-inch OLED monitor drops below €280". Each
-`collect` run then looks for new matching deals and sends a notification:
-
-- **Desktop** by default: `notify-send` on Linux, `osascript` on macOS, toast on Windows.
-- **Phone / webhook**: set `DEALABS_MCP_NOTIFY_URL` to an [ntfy.sh](https://ntfy.sh) topic
-  (`https://ntfy.sh/your-topic`) or a Discord webhook URL. This also works inside Docker.
-
-Each deal is announced once per alert. Leave `collect` running on a timer for this to be useful:
-
-```bash
-uv run dealabs-mcp collect --every 15m playstation smartwatch
-```
-
-An alert watches the latest and trending deals, or one group if you name it. There can be 10.
-
-Ask Claude to change an alert, or to pause it while you are away. A changed or resumed alert does
-not announce the deals that match it already, nor those that appeared while it was paused.
-
-## How it works
-
-`server.py` (tools) → `service.py` (filters, RSS fallback) → `client.py` (network), `parsers.py`
-(data), `pricing.py` (real price), `store.py` (memory and alerts) and `notify.py` (notifications).
-
-- Deals come from the JSON in Dealabs' public pages, which is undocumented and may change. If a
-  list can't be read, the server uses the RSS feed, which has fewer fields.
-- `client.py` only opens an allowlist of public pages that robots.txt does not block for general
-  user agents. It sends at most one request every 2 seconds, caches lists for 5 minutes and deals
-  for 15, and stops for at least 10 minutes after a 403 or 429.
-- Deal text is written by Dealabs users, so it is marked as untrusted. Usernames and voucher codes
-  that Dealabs hides are left out.
-
-Dealabs' terms forbid redistributing its content without permission: ask before publishing this.
-
-## Docker
-
-Build the image:
-
-```bash
-docker build -t dealabs-mcp .
-```
-
-Run the MCP server over stdio (with a named volume for local memory):
-
-```bash
-docker run -i --rm -v dealabs-data:/data dealabs-mcp
-```
-
-Or run the collector on a timer in the background:
-
-```bash
+# Background collector + mobile alerts (ntfy.sh or Discord webhook)
 docker run -d --name dealabs-collector --restart unless-stopped \
   -e DEALABS_MCP_NOTIFY_URL=https://ntfy.sh/your-topic \
-  -v dealabs-data:/data mihou9/dealabs-mcp:latest collect --every 15m playstation smartwatch
+  -v dealabs-data:/data mihou9/dealabs-mcp:latest collect --every 15m playstation high-tech
 ```
+
+**Locally with [uv](https://docs.astral.sh/uv/):**
+```bash
+uv run dealabs-mcp                                    # MCP server (or approve .mcp.json in Claude)
+uv run dealabs-mcp collect --every 15m playstation    # Feed memory & trigger alerts
+```
+
+## Tools
+
+| Tool | Purpose |
+|---|---|
+| `get_latest_deals` / `get_trending_deals` / `get_group_deals` | Browse live deals & vouchers (with RSS fallback) |
+| `get_deal` | Full deal details from URL, path, or ID (falls back to memory if unreachable) |
+| `find_deals` | Filter live + recent memory by query, group, `max_price`, merchant, temperature, `kind`, `exclude` |
+| `search_history` | Search past deals & recorded price changes in local memory |
+| `price_check` | Judge a price against past `pay_now` min / median / max |
+| `get_price_drops` | Active deals in memory whose price just dropped |
+| `create_alert` / `update_alert` / `list_alerts` / `delete_alert` | Manage up to 10 alerts (edit, pause, resume, notify once) |
+
+## Why it hits different
+
+- **Real checkout price (`pay_now`):** Dealabs displays prices *after* rebates and store credits. `350€ (via 50€ sur la carte)` is decoded as `pay_now: 400€` + `later_credits: 50€`. `max_price` filters strictly on `pay_now`.
+- **Local memory:** Every deal seen is indexed in SQLite (`~/.local/share/dealabs-mcp/deals.db`, 1-year retention). No descriptions or usernames stored.
+- **Alerts anywhere:** Desktop notifications by default (Linux `notify-send`, macOS `osascript`, Windows toast), or phone/Discord via `DEALABS_MCP_NOTIFY_URL`.
+- **Polite & safe by design:** Strict public-page allowlist (`robots.txt`-compliant), 1 req / 2s rate limit, 5–15 min cache, 10 min backoff on 403/429, user text flagged untrusted, hidden voucher codes never leaked.
+
+## Configuration
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `DEALABS_MCP_DB` | `~/.local/share/dealabs-mcp/deals.db` (`/data/deals.db` in Docker) | SQLite database path |
+| `DEALABS_MCP_NOTIFY_URL` | *(unset → desktop)* | [ntfy.sh](https://ntfy.sh) topic URL or Discord webhook |
 
 ## Develop
 
@@ -108,3 +54,5 @@ docker run -d --name dealabs-collector --restart unless-stopped \
 uv run pytest
 uv run ruff check . && uv run ruff format --check .
 ```
+
+*Unofficial tool for personal use. Do not redistribute Dealabs content without permission.*
