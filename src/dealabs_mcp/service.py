@@ -352,8 +352,8 @@ def _limited(result: DealList, limit: int) -> DealList:
 def _matches(deal: Deal, criteria: Criteria) -> bool:
     """Whether a deal satisfies the criteria, apart from its group."""
     if criteria.max_price is not None:
-        cost = deal.pay_now if deal.pay_now is not None else deal.price
-        if cost is None or cost > criteria.max_price:
+        # Without pay_now, the price leaves out credits of unknown amount: it would be too low.
+        if deal.pay_now is None or deal.pay_now > criteria.max_price:
             return False
     if criteria.min_temperature is not None and (
         deal.temperature is None or deal.temperature < criteria.min_temperature

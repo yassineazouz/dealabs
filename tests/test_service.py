@@ -136,7 +136,7 @@ async def test_max_price_is_what_must_be_paid_now(service, dealabs):
         thread(4, "Jeu D", price=40),
     )
     result = await service.find(group="jeux", max_price=40)
-    assert set(ids(result)) == {"2", "3", "4"}
+    assert set(ids(result)) == {"2", "4"}  # C costs more than 40€, by an unknown amount
 
 
 # --- memory ---

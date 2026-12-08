@@ -26,7 +26,7 @@ deals seen in the last 7 days. It is not a full Dealabs search.
 Dealabs shows prices after refunds and store credit that come later. A console at 350€ "via 50€ sur
 la carte" costs 400€ at checkout. Each deal therefore has `pay_now`, the amount due now, and
 `later_credits`, what comes back. Both are estimated from the title; `pay_now` is empty when the
-title gives no amount. `max_price` filters on `pay_now`.
+title gives no amount. `max_price` filters on `pay_now` and leaves out deals where it is empty.
 
 ## Memory
 
