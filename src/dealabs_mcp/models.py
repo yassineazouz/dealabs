@@ -75,6 +75,7 @@ class Deal(BaseModel):
 class DealDetail(Deal):
     description: str | None = None
     groups: list[str] = []
+    note: str | None = None
     content_notice: str = CONTENT_NOTICE
 
 

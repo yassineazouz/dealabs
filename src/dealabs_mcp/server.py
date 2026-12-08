@@ -105,9 +105,17 @@ def create_server(client: DealabsClient | None = None, store: DealStore | None =
 
     @server.tool(annotations=READ_ONLY)
     async def get_deal(
-        url: Annotated[str, Field(description="The deal's url, as returned by the other tools.")],
+        url: Annotated[
+            str,
+            Field(
+                description="The deal's url, path or numeric id, as returned by the other tools."
+            ),
+        ],
     ) -> DealDetail:
-        """Get one deal's full details, including its description."""
+        """Get one deal's full details, including its description.
+
+        Falls back to local memory (without description) if Dealabs cannot be reached.
+        """
         with readable_errors():
             return await service.deal(url)
 

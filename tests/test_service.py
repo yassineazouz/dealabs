@@ -210,6 +210,23 @@ async def test_deleted_deal_is_not_recalled(service, dealabs):
     assert ids(await service.find(query="casque")) == ["4"]
 
 
+@pytest.mark.parametrize("failure", [httpx.Response(403), httpx.Response(500), "<html></html>"])
+async def test_deal_falls_back_to_memory_when_dealabs_fails(service, dealabs, failure):
+    await service.latest(1)
+    dealabs.pages["/bons-plans/2"] = failure
+    recalled = await service.deal("2")
+    assert (recalled.id, recalled.title, recalled.price) == ("2", "Casque audio", 40)
+    assert recalled.last_seen is not None
+    assert recalled.description is None
+    assert "local memory" in recalled.note
+
+
+async def test_deal_still_fails_when_not_in_memory(service, dealabs):
+    dealabs.pages["/bons-plans/999"] = httpx.Response(500)
+    with pytest.raises(Exception, match="HTTP 500"):
+        await service.deal("999")
+
+
 async def test_history_has_expired_deals_and_price_changes(service, dealabs):
     await service.latest(1)
     dealabs.now += DAY

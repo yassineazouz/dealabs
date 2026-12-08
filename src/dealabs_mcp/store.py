@@ -185,6 +185,16 @@ class DealStore:
                 data = json.dumps({**json.loads(row[0]), "expired": True}, ensure_ascii=False)
                 db.execute("UPDATE deals SET data = ? WHERE id = ?", (data, deal_id))
 
+    def get(self, deal_id: str) -> PastDeal | None:
+        with self._transaction() as db:
+            row = db.execute(
+                "SELECT data, first_seen, last_seen FROM deals WHERE id = ?", (deal_id,)
+            ).fetchone()
+        if row is None:
+            return None
+        found = _past_deals([row])
+        return found[0] if found else None
+
     def search(self, since: datetime, query: str = "", group: str | None = None) -> list[PastDeal]:
         """Deals seen since a date whose text contains every word of the query."""
         sql = "SELECT data, first_seen, last_seen FROM deals WHERE last_seen >= ?"

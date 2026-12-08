@@ -7,7 +7,15 @@ from collections.abc import Callable, Iterable
 from datetime import datetime, timedelta
 
 from .client import DealabsClient, Page, deal_path
-from .errors import DealabsError, InvalidInput, NotFound, ParseError, StoreError
+from .errors import (
+    Blocked,
+    DealabsError,
+    FetchError,
+    InvalidInput,
+    NotFound,
+    ParseError,
+    StoreError,
+)
 from .models import (
     Alert,
     AlertList,
@@ -98,18 +106,34 @@ class DealabsService:
 
     async def deal(self, url: str) -> DealDetail:
         path = deal_path(url)
+        deal_id = re.split(r"[-/]", path)[-1]
         try:
             page = await self._client.get(path)
+            deal = parse_deal_page(page.text)
         except NotFound:
-            deal_id = re.split(r"[-/]", path)[-1]
             try:
                 await asyncio.to_thread(self._store.mark_expired, deal_id)
             except StoreError as error:
                 logger.warning("%s", error)
             raise
-        deal = parse_deal_page(page.text)
+        except (Blocked, FetchError, ParseError) as error:
+            if recalled := await self._recall_one(deal_id):
+                return DealDetail(
+                    **recalled.model_dump(include=set(Deal.model_fields)),
+                    groups=[recalled.group] if recalled.group else [],
+                    note=f"Could not read Dealabs ({error}); showing what is in local memory "
+                    "(no description, may be outdated).",
+                )
+            raise
         await self._remember([deal], page)
         return deal
+
+    async def _recall_one(self, deal_id: str) -> PastDeal | None:
+        try:
+            return await asyncio.to_thread(self._store.get, deal_id)
+        except StoreError as error:
+            logger.warning("%s", error)
+            return None
 
     # --- searching ---
 
