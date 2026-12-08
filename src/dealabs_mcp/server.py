@@ -109,7 +109,11 @@ def create_server(client: DealabsClient | None = None, store: DealStore | None =
     @server.tool(annotations=READ_ONLY)
     async def find_deals(
         query: Annotated[
-            str | None, Field(description="Words that must all appear; accents are ignored.")
+            str | None,
+            Field(
+                description="Words that must all appear in the title, merchant or group; "
+                "accents are ignored."
+            ),
         ] = None,
         group: Annotated[
             str | None,

@@ -79,6 +79,7 @@ async def test_deal(service, dealabs):
         ({"query": "casque"}, ["2", "4"]),
         ({"query": "TELE oled"}, ["1"]),
         ({"query": "or"}, []),
+        ({"query": "belle"}, []),  # only in the summary, which memory does not keep
         ({"query": "c++ ("}, []),
         ({"max_price": 40}, ["2", "5"]),
         ({"merchant": "fnac"}, ["2"]),

@@ -361,7 +361,8 @@ def _matches(deal: Deal, criteria: Criteria) -> bool:
         return False
     if criteria.merchant and fold(criteria.merchant.strip()) not in fold(deal.merchant or ""):
         return False
-    haystack = fold(" ".join(filter(None, [deal.title, deal.merchant, deal.group, deal.summary])))
+    # Not the summary: memory does not keep it, and alerts must match as find_deals did.
+    haystack = fold(" ".join(filter(None, [deal.title, deal.merchant, deal.group])))
 
     def has(word: str) -> bool:
         # It must start a word in the deal: "tele" finds "téléviseur", "or" skips "Ford".
