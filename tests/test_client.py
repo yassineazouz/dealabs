@@ -54,7 +54,12 @@ async def test_deal_path_drops_query():
     assert deal_path("www.dealabs.com/bons-plans/a-1?x=1") == "/bons-plans/a-1"
     assert deal_path("dealabs.com/codes-promo/b-2#top") == "/codes-promo/b-2"
     assert deal_path("/bons-plans/a-1?utm=x") == "/bons-plans/a-1"
-    assert deal_path("12345") == "/bons-plans/12345"
+    # Without a slug, Dealabs answers 410; with any slug, it redirects to the deal.
+    assert deal_path("12345") == "/bons-plans/a-12345"
+    assert deal_path("/codes-promo/12345") == "/codes-promo/a-12345"
+    assert deal_path("https://www.dealabs.com/bons-plans/tv-55-pouces-4k-12345") == (
+        "/bons-plans/tv-55-pouces-4k-12345"
+    )
 
 
 @pytest.mark.parametrize(

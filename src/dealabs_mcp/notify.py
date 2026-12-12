@@ -63,15 +63,26 @@ def send_webhook(
     try:
         with httpx.Client(transport=transport, timeout=10) as client:
             if is_discord:
-                response = client.post(url, json={"content": f"**{title}**\n{body}"[:2000]})
+                content = f"**{title}**\n{body}"[:2000]
+                # Deal titles must not ping anyone, e.g. with @everyone.
+                payload = {"content": content, "allowed_mentions": {"parse": []}}
+                response = client.post(url, json=payload)
             else:
                 header_title = title if title.isascii() else Header(title, "utf-8").encode()
                 response = client.post(
                     url, content=body.encode("utf-8"), headers={"Title": header_title}
                 )
             response.raise_for_status()
+    except httpx.HTTPStatusError as error:
+        # Not the URL: webhook URLs hold a secret.
+        raise NotifyError(
+            f"The notification could not be sent: {parts.hostname} answered with HTTP "
+            f"{error.response.status_code}."
+        ) from None
     except httpx.HTTPError as error:
-        raise NotifyError(f"The notification could not be sent: {error}") from error
+        raise NotifyError(
+            f"The notification could not be sent to {parts.hostname}: {type(error).__name__}."
+        ) from None
 
 
 def send_desktop(title: str, body: str, platform: str | None = None) -> None:

@@ -15,6 +15,7 @@ from typing import Annotated, Literal
 
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
+from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
 from pydantic import Field
 
@@ -352,6 +353,26 @@ def create_server(client: DealabsClient | None = None, store: DealStore | None =
 
 
 MIN_COLLECT_INTERVAL = 5 * 60
+LOCAL_HOSTS = ("127.0.0.1", "localhost", "[::1]")
+
+
+def transport_security(allowed_hosts: list[str]) -> TransportSecuritySettings:
+    """Accept requests addressed to this machine, or to allowed_hosts, whatever the bind address.
+
+    This stops web pages from reaching the server through DNS rebinding. It does not stop other
+    devices that can connect to the port: the server has no authentication.
+    """
+    hosts = [*LOCAL_HOSTS, *(host.strip().lower() for host in allowed_hosts if host.strip())]
+    return TransportSecuritySettings(
+        enable_dns_rebinding_protection=True,
+        allowed_hosts=[*hosts, *(f"{host}:*" for host in hosts)],
+        allowed_origins=[
+            f"{scheme}://{host}{port}"
+            for host in hosts
+            for scheme in ("http", "https")
+            for port in ("", ":*")
+        ],
+    )
 
 
 def parse_interval(text: str) -> float:
@@ -422,6 +443,14 @@ def build_parser() -> argparse.ArgumentParser:
         default="/mcp",
         help="endpoint path for streamable-http (default: /mcp)",
     )
+    parser.add_argument(
+        "--allow-host",
+        action="append",
+        default=[h for h in os.environ.get("DEALABS_MCP_ALLOWED_HOSTS", "").split(",") if h],
+        metavar="HOST",
+        help="for streamable-http, also accept requests addressed to this host name "
+        "(localhost is always accepted); repeat for several",
+    )
     commands = parser.add_subparsers(dest="command")
     collector = commands.add_parser(
         "collect", help="read current deals into the local memory and check alerts"
@@ -449,6 +478,7 @@ def main() -> None:
             host=arguments.host,
             port=arguments.port,
             streamable_http_path=arguments.path,
+            transport_security=transport_security(arguments.allow_host),
         )
         return
     create_server().run("stdio")

@@ -49,7 +49,7 @@ def deal_path(url: str) -> str:
     """Return the path of a Dealabs deal URL, path or numeric ID, dropping query and fragment."""
     raw = url.strip()
     if re.fullmatch(r"\d+", raw):
-        return f"/bons-plans/{raw}"
+        raw = f"/bons-plans/{raw}"
     if raw.startswith(("www.dealabs.com/", "dealabs.com/")):
         raw = "https://" + raw
     try:
@@ -64,7 +64,9 @@ def deal_path(url: str) -> str:
         raise InvalidInput(
             "Expected a Dealabs deal URL such as https://www.dealabs.com/bons-plans/some-deal-123."
         )
-    return parts.path
+    # Dealabs answers 410 to a path without a slug, but redirects any slug to the deal's page,
+    # whether it is a deal or a voucher.
+    return re.sub(r"/(\d+)$", r"/a-\1", parts.path)
 
 
 class DealabsClient:

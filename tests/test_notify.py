@@ -97,11 +97,14 @@ def test_discord_webhook():
     notify.send_webhook(
         "https://discord.com/api/webhooks/123/secret",
         "Dealabs : OLED",
-        "250 €",
+        "@everyone 250 €",
         httpx.MockTransport(handler),
     )
     [req] = sent
-    assert json.loads(req.content) == {"content": "**Dealabs : OLED**\n250 €"}
+    assert json.loads(req.content) == {
+        "content": "**Dealabs : OLED**\n@everyone 250 €",
+        "allowed_mentions": {"parse": []},  # deal titles must not ping anyone
+    }
 
 
 def test_send_uses_env_webhook(monkeypatch):
@@ -115,13 +118,26 @@ def test_send_uses_env_webhook(monkeypatch):
 def test_webhook_errors():
     with pytest.raises(NotifyError, match="Invalid"):
         notify.send_webhook("file:///etc/passwd", "a", "b")
-    with pytest.raises(NotifyError):
+    with pytest.raises(NotifyError) as error:
         notify.send_webhook(
-            "https://ntfy.sh/test",
+            "https://discord.com/api/webhooks/123/secret-token",
             "a",
             "b",
             httpx.MockTransport(lambda _: httpx.Response(500)),
         )
+    assert str(error.value) == (
+        "The notification could not be sent: discord.com answered with HTTP 500."
+    )
+    assert error.value.__suppress_context__  # tracebacks do not show the URL either
+
+    def unreachable(request):
+        raise httpx.ConnectError(f"cannot reach {request.url}")
+
+    with pytest.raises(NotifyError) as error:
+        notify.send_webhook(
+            "https://ntfy.sh/secret-topic", "a", "b", httpx.MockTransport(unreachable)
+        )
+    assert "secret" not in str(error.value)
 
 
 @pytest.mark.parametrize(
