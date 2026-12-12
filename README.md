@@ -47,8 +47,8 @@ flowchart LR
 ### 1. Docker Hub *(zero install)*
 
 ```bash
-# Run as Streamable HTTP server on http://localhost:8000/mcp
-docker run -d --name dealabs-mcp -p 8000:8000 -v dealabs-data:/data \
+# Run as Streamable HTTP server on http://localhost:8000/mcp (this machine only)
+docker run -d --name dealabs-mcp -p 127.0.0.1:8000:8000 -v dealabs-data:/data \
   mihou9/dealabs-mcp:latest --transport streamable-http --host 0.0.0.0
 
 # Or run over stdio directly
@@ -67,6 +67,11 @@ uv run dealabs-mcp                                    # stdio MCP server (defaul
 uv run dealabs-mcp --transport streamable-http        # Streamable HTTP on http://127.0.0.1:8000/mcp
 uv run dealabs-mcp collect --every 15m playstation    # Feed local memory & check alerts
 ```
+
+> [!WARNING]
+> The HTTP server has no authentication: anyone who can reach the port can read your alerts and
+> change them. Keep it on `127.0.0.1`. It only accepts requests addressed to `localhost`; to reach it
+> under another name, e.g. through an authenticating reverse proxy, add `--allow-host NAME`.
 
 **Connect with Claude Code CLI:**
 ```bash
@@ -114,6 +119,7 @@ claude mcp add --transport http dealabs http://localhost:8000/mcp
 | `DEALABS_MCP_NOTIFY_URL` | *(unset → local desktop)* | [ntfy.sh](https://ntfy.sh) topic URL or Discord webhook URL |
 | `DEALABS_MCP_TRANSPORT` | `stdio` | Transport: `stdio` or `streamable-http` |
 | `DEALABS_MCP_HOST` / `DEALABS_MCP_PORT` | `127.0.0.1` / `8000` | Bind host and port for `streamable-http` |
+| `DEALABS_MCP_ALLOWED_HOSTS` | *(none)* | Comma-separated host names accepted besides `localhost` (`--allow-host`) |
 
 ---
 

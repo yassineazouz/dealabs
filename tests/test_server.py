@@ -6,7 +6,13 @@ from mcp import Client
 from samples import deal_page, listing, thread
 
 from dealabs_mcp.models import Criteria
-from dealabs_mcp.server import build_parser, collect, create_server, parse_interval
+from dealabs_mcp.server import (
+    build_parser,
+    collect,
+    create_server,
+    parse_interval,
+    transport_security,
+)
 
 pytestmark = pytest.mark.anyio
 
@@ -280,17 +286,19 @@ def test_cli_transport_options(monkeypatch):
     monkeypatch.setenv("DEALABS_MCP_TRANSPORT", "streamable-http")
     monkeypatch.setenv("DEALABS_MCP_HOST", "0.0.0.0")
     monkeypatch.setenv("DEALABS_MCP_PORT", "8080")
-    args = build_parser().parse_args([])
+    monkeypatch.setenv("DEALABS_MCP_ALLOWED_HOSTS", "nas.local,proxy.example")
+    args = build_parser().parse_args(["--allow-host", "other.example"])
     assert (args.transport, args.host, args.port) == ("streamable-http", "0.0.0.0", 8080)
+    assert args.allow_host == ["nas.local", "proxy.example", "other.example"]
 
 
 def test_streamable_http_serves_mcp(dealabs, store):
     from starlette.testclient import TestClient
 
     app = create_server(dealabs.client, store).streamable_http_app(
-        streamable_http_path="/mcp", host="0.0.0.0"
+        streamable_http_path="/mcp", host="0.0.0.0", transport_security=transport_security([])
     )
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://localhost:8000") as client:
         response = client.post(
             "/mcp",
             headers={"Accept": "application/json, text/event-stream"},
@@ -307,3 +315,44 @@ def test_streamable_http_serves_mcp(dealabs, store):
         )
     assert response.status_code == 200
     assert "dealabs" in response.text
+
+
+INITIALIZE = {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "method": "initialize",
+    "params": {
+        "protocolVersion": "2024-11-05",
+        "capabilities": {},
+        "clientInfo": {"name": "test", "version": "0.1"},
+    },
+}
+
+
+@pytest.mark.parametrize(
+    ("host", "origin", "status"),
+    [
+        ("localhost:8000", None, 200),
+        ("127.0.0.1:8000", "http://localhost:3000", 200),
+        ("[::1]", None, 200),
+        ("nas.local:8000", None, 200),
+        ("evil.example", None, 421),  # DNS rebinding: a web page reaching the server by name
+        ("evil.example:8000", None, 421),
+        ("localhost:8000", "https://evil.example", 403),
+    ],
+)
+def test_streamable_http_only_answers_its_own_names(dealabs, store, host, origin, status):
+    """Even bound to 0.0.0.0, as in Docker."""
+    from starlette.testclient import TestClient
+
+    app = create_server(dealabs.client, store).streamable_http_app(
+        streamable_http_path="/mcp",
+        host="0.0.0.0",
+        transport_security=transport_security(["nas.local", " "]),
+    )
+    headers = {"Accept": "application/json, text/event-stream", "Host": host}
+    if origin:
+        headers["Origin"] = origin
+    with TestClient(app) as client:
+        response = client.post("/mcp", headers=headers, json=INITIALIZE)
+    assert response.status_code == status

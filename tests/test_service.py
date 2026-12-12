@@ -213,7 +213,7 @@ async def test_deleted_deal_is_not_recalled(service, dealabs):
 @pytest.mark.parametrize("failure", [httpx.Response(403), httpx.Response(500), "<html></html>"])
 async def test_deal_falls_back_to_memory_when_dealabs_fails(service, dealabs, failure):
     await service.latest(1)
-    dealabs.pages["/bons-plans/2"] = failure
+    dealabs.pages["/bons-plans/a-2"] = failure
     recalled = await service.deal("2")
     assert (recalled.id, recalled.title, recalled.price) == ("2", "Casque audio", 40)
     assert recalled.last_seen is not None
@@ -221,8 +221,19 @@ async def test_deal_falls_back_to_memory_when_dealabs_fails(service, dealabs, fa
     assert "local memory" in recalled.note
 
 
+async def test_deal_by_id_follows_the_redirect(service, dealabs):
+    await service.latest(1)
+    dealabs.pages["/bons-plans/a-2"] = httpx.Response(
+        301, headers={"location": "https://www.dealabs.com/bons-plans/casque-audio-2"}
+    )
+    dealabs.pages["/bons-plans/casque-audio-2"] = deal_page(thread(2, "Casque audio"))
+    dealabs.pages["/bons-plans/2"] = httpx.Response(410)  # what Dealabs answers
+    assert (await service.deal("2")).id == "2"
+    assert "2" in ids(await service.find(query="casque"))  # not marked expired
+
+
 async def test_deal_still_fails_when_not_in_memory(service, dealabs):
-    dealabs.pages["/bons-plans/999"] = httpx.Response(500)
+    dealabs.pages["/bons-plans/a-999"] = httpx.Response(500)
     with pytest.raises(Exception, match="HTTP 500"):
         await service.deal("999")
 
